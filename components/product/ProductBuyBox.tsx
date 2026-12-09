@@ -16,7 +16,7 @@ import {
   whatsappConsultUrl,
 } from "@/lib/commerce";
 import { formatMoney, money } from "@/lib/utils";
-import { SITE } from "@/lib/site";
+import { SECCION_RELOJES, SITE } from "@/lib/site";
 import PromoLineaFicha from "@/components/promo/PromoLineaFicha";
 
 
@@ -208,7 +208,7 @@ export default function ProductBuyBox({
         >
           ✦ Diseña esta moneda con tu signo de Ifá →
         </Link>
-      ) : isWatchConfigurable(product) ? (
+      ) : SECCION_RELOJES.activo && isWatchConfigurable(product) ? (
         <Link
           href={`/creador-de-relojes?reloj=${encodeURIComponent(product.handle)}`}
           className="pyj-design-cta"

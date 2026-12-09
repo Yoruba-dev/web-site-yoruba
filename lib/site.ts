@@ -63,7 +63,9 @@ export const SECCION_RELOJES: {
   readonly lanzado: boolean;
   readonly ruta: string;
 } = {
-  activo: true,
+  // Oculto en el sitio en vivo por orden del dueño (2026-12-09): la página
+  // existe y se abre con su dirección, pero no hay ningún enlace hacia ella.
+  activo: false,
   lanzado: false,
   ruta: "/creador-de-relojes",
 };
