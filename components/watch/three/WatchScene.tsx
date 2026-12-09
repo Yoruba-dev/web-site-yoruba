@@ -186,6 +186,49 @@ function ClaspBox({ at }: { at: readonly [number, number, number] }) {
   return <Lightformer form="rect" intensity={1.2} position={[at[0], at[1], at[2]]} scale={[90, 150, 1]} target={[0, 0, 0]} />;
 }
 
+/** Giro del HDRI en y (environmentRotation). */
+const ROT_HDRI = 3.5;
+
+/** Una dirección del MUNDO llevada al mapa de entorno girado `rot` en y (la
+ *  búsqueda en el mapa es R_y(−rot)·dirección). */
+function enMapa(p: readonly [number, number, number], rot: number): [number, number, number] {
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  return [p[0] * c - p[2] * s, p[1], p[0] * s + p[2] * c];
+}
+
+/** Cinco cajas bajas DETRÁS (coordenadas del mundo, a 300 de distancia:
+ *  más lejos que la caja de la tapa, que así las tapa donde se cruzan y la tapa
+ *  no pierde brillo;
+ *  centradas a ±115°, ±148° y 180° del frente; las de los lados de 12° sobre
+ *  el horizonte a 44° bajo él, la del centro de 4° a 44° bajo él: encima ya
+ *  está la caja de la tapa). En el
+ *  HDRI esa franja es el fondo negro del estudio (radiancia 0.006 frente a 0.8
+ *  del suelo y 1.0 del frente): lo pulido que mira atrás y abajo (la cabeza de
+ *  la hebilla, el puente del desplegable, el interior del brazalete en
+ *  "cierre") salía negro, como esmalte (hallazgos parte 2). Cajas con
+ *  rendijas de unos 2° y no una sola: las rendijas dejan filos oscuros finos y el
+ *  metal pulido conserva su forma en vez de quedar plano; la del centro, más
+ *  tenue, marca la arista bajo el vértice de la hebilla. Sin tarjeta de suelo:
+ *  el suelo del HDRI ya es claro (0.5–0.8) y taparlo oscurecía el cepillado. */
+const RELLENO = [
+  { at: [-261, -83, -122], scale: [162, 319, 1], k: 0.55 },
+  { at: [-153, -83, -245], scale: [162, 319, 1], k: 0.65 },
+  { at: [0, -122, -274], scale: [162, 218, 1], k: 0.45 },
+  { at: [153, -83, -245], scale: [162, 319, 1], k: 0.65 },
+  { at: [261, -83, -122], scale: [162, 319, 1], k: 0.55 },
+] as const;
+
+function Relleno({ rot }: { rot: number }) {
+  return (
+    <>
+      {RELLENO.map((t, i) => (
+        <Lightformer key={i} form="rect" intensity={t.k} position={enMapa(t.at, rot)} scale={[...t.scale]} target={[0, 0, 0]} />
+      ))}
+    </>
+  );
+}
+
 function ProceduralStudio({ noche, res }: { noche: boolean; res: number }) {
   return (
     <Environment resolution={res} frames={1} far={2000} environmentIntensity={noche ? 0.035 : 1}>
@@ -196,6 +239,7 @@ function ProceduralStudio({ noche, res }: { noche: boolean; res: number }) {
       <Strips />
       <Lightformer form="rect" intensity={1.8} position={[80, 110, -190]} scale={[200, 110, 1]} target={[0, 0, 0]} />
       <ClaspBox at={CLASP_BOX.cupula} />
+      <Relleno rot={0} />
     </Environment>
   );
 }
@@ -212,10 +256,11 @@ function Studio({ noche, coarse }: { noche: boolean; coarse: boolean }) {
         frames={2}
         far={2000}
         environmentIntensity={noche ? 0.035 : 0.85}
-        environmentRotation={[0, 3.5, 0]}
+        environmentRotation={[0, ROT_HDRI, 0]}
       >
         <Strips />
         <ClaspBox at={CLASP_BOX.hdri} />
+        <Relleno rot={ROT_HDRI} />
       </Environment>
       <EnvReady />
     </Suspense>

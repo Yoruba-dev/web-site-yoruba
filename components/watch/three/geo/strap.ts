@@ -7,9 +7,9 @@
 //           puntas, panel hundido entre rieles con costillas a lo ancho cada
 //           1.5 mm, canto en dos niveles, 10 ranuras a lo ancho que ATRAVIESAN
 //           la correa, una trabilla acanalada y punta en ojiva con almohadilla;
-//   piel    la de las fotos 5, 9 y 10: acolchada (meseta de 0.95), grabado en
-//           filas a todo el ancho (tex/maps.ts), pespunte hundido a 1.9 del
-//           canto con su agujero entre puntadas, canto pintado mate.
+//   piel    la de las fotos 5, 9 y 10: acolchada (meseta de 0.95), grabado
+//           cocodrilo "bambú" (tex/maps.ts), pespunte hundido a 1.9 del canto
+//           que asoma también por el forro crema, canto pintado.
 //   Las dos nacen en la muesca del asa, que llena un bloque de metal en el
 //   acabado de la caja (endLinkGeometry, PLAN-REALISMO-V3 2.2).
 // El brazalete está en ./bracelet.ts y los cierres en ./clasp.ts.
@@ -104,7 +104,8 @@ export const STRAP_HOLES: Readonly<
   // y UNA trabilla de 9 mm.
   caucho: { len6: 125, holes: [36, 43, 50, 57, 64, 71, 78, 85, 92, 99], keepers: [{ s: 65, len: 9 }] },
   // Fotos 5 y 9: 7 agujeros y dos trabillas juntas cerca de la hebilla.
-  piel: { len6: 122.5, holes: [57, 64, 71, 78, 85, 92, 99], keepers: [{ s: 64.5, len: 5.6 }, { s: 57.6, len: 5.6 }] },
+  // (0.6 mm entre las dos, casi tocándose como en las fotos 5 y 10.)
+  piel: { len6: 122.5, holes: [57, 64, 71, 78, 85, 92, 99], keepers: [{ s: 64.5, len: 5.6 }, { s: 58.3, len: 5.6 }] },
 };
 
 /** Altura (y) del suelo: el punto más bajo de la correa por fuera (la línea
@@ -119,9 +120,10 @@ const WIDTH: Readonly<Record<Soft, (s: number) => number>> = {
   // Ancho MEDIDO en correa-caucho-*-1200.webp (vista de frente, R1.4): un
   // hombro rápido al salir del asa (22 → 20.4 en 7 mm) y luego 20.4 → 18.
   caucho: (s) => 22.0 - 1.6 * smooth(0, 7, s) - 2.4 * smooth(7, 40, s),
-  // Medido en correa-piel-*-1200.webp: 22.6 en el terminal, hombro de 1.2 mm
-  // en 7 mm y luego hasta 18.8.
-  piel: (s) => 22.6 - 1.2 * smooth(0, 7, s) - 2.6 * smooth(7, 45, s),
+  // Medido en correa-piel-*-1200.webp: hombro de 0.6 mm en 7 mm y luego
+  // hasta 18.8. Nace con el ancho PLANO del asa (22.0): con 22.6 la esquina
+  // asomaba por fuera de la caja (revisión parte 2).
+  piel: (s) => 22.0 - 0.6 * smooth(0, 7, s) - 2.6 * smooth(7, 45, s),
 };
 const THICK: Readonly<Record<Soft, (s: number) => number>> = {
   caucho: (s) => 3.8 - 0.6 * smooth(0, 30, s),
@@ -137,7 +139,8 @@ const TIP: Readonly<Record<Soft, { L: number; r: number }>> = {
  *  rollo del asa y baja hacia la punta) y hombros coseno que mueren 0.5 mm
  *  antes del pespunte. */
 const PAD = { h0: 0.95, h1: 0.35, foot: 2.4, shoulder: 1.6, stitch: 1.9 } as const;
-const padHeight = (s: number) => (PAD.h0 - (PAD.h0 - PAD.h1) * smooth(30, 58, s)) * (0.18 + 0.82 * smooth(2.6, 8, s));
+// Plano hasta s = 1.5 (el extremo queda recto contra el asa) y sube hasta 8.
+const padHeight = (s: number) => (PAD.h0 - (PAD.h0 - PAD.h1) * smooth(30, 58, s)) * smooth(1.5, 8, s);
 const padShape = (d: number) => {
   const t = Math.max(0, Math.min(1, (d - PAD.foot) / PAD.shoulder));
   return 0.5 - 0.5 * Math.cos(Math.PI * t);
@@ -258,7 +261,9 @@ function tipPoint(h: number, tip: { L: number; r: number }, d: number, t: number
     return [(tip.r - d) * Math.cos(ph), xc + (tip.r - d) * Math.sin(ph)];
   }
   const thM = Math.acos(Math.min(1, k / (rho - d)));
-  const th = thM * t;
+  // El arco ocupa t 0…0.8 también aquí (como en la rama de la nariz): con dos
+  // reparticiones distintas salían triángulos del revés junto a la punta.
+  const th = thM * Math.min(1, t / 0.8);
   return [Math.max(0, (rho - d) * Math.cos(th) - k), (rho - d) * Math.sin(th)];
 }
 
@@ -373,7 +378,8 @@ export function bandGeometry(kind: Soft, S: number, fin: "punta" | "recto", shif
 
   // — Dónde cae cada columna ———————————————————————————————————————————
   const hwAt = (r: Row) => (r.t < 0 ? width(r.s) / 2 : hEnd);
-  const thAt = (r: Row) => thick(r.s) * (r.t < 0 ? 1 : 1 - 0.22 * smooth(0, 1, r.t));
+  // En t 0.8…1 las columnas ya llegaron a la nariz: alto constante.
+  const thAt = (r: Row) => thick(r.s) * (r.t < 0 ? 1 : 1 - 0.22 * smooth(0, 0.8, r.t));
   /** Columna a `d` mm del canto (curva paralela en la punta). */
   const off = (r: Row, d: number, side: 1 | -1): { u: number; s: number } => {
     if (r.t < 0) return { u: side * (width(r.s) / 2 - d), s: r.s };
@@ -465,7 +471,7 @@ export function bandGeometry(kind: Soft, S: number, fin: "punta" | "recto", shif
     // — Piel: cara acolchada de una sola tira (lisa) ————————————————————————
     const ds = [0.42, 0.9, 1.35, 1.62, PAD.stitch, 2.18, PAD.foot, 2.7, 3.05, 3.4, 3.75, PAD.foot + PAD.shoulder];
     const face = (d: number, r: Row) => {
-      const pad = padHeight(r.s) * (r.t < 0 ? 1 : 1 - 0.5 * r.t);
+      const pad = padHeight(r.s) * (r.t < 0 ? 1 : 1 - 0.5 * Math.min(1, r.t / 0.8));
       // El pespunte tira de la piel: un surco de 0.1 a su paso.
       const groove = 0.11 * Math.exp(-(((d - PAD.stitch) / 0.28) ** 2)) * (r.s > 3 ? 1 : 0);
       // El canto baja un poco (la piel se adelgaza para coserla).
@@ -552,8 +558,13 @@ export function bandGeometry(kind: Soft, S: number, fin: "punta" | "recto", shif
     const contour = [...zone.map((s) => new THREE.Vector2(HOLE_U, s)), ...[...zone].reverse().map((s) => new THREE.Vector2(-HOLE_U, s))];
     const vTop = (s: number) => thick(s) / 2 + (caucho ? 0 : padHeight(s));
     const vBot = (s: number) => -thick(s) / 2;
+    // Solo para triangular: los puntos intermedios del borde, un pelo hacia
+    // dentro (si están alineados, earcut se los salta y el parche deja juntas
+    // en T que se abren al posar: grietas junto a cada agujero). Los vértices
+    // conservan su sitio exacto.
+    const tri = contour.map((q) => new THREE.Vector2(Math.sign(q.x) * (HOLE_U - 0.01 * (1 - ((q.y - h) / 1.6) ** 2)), q.y));
     const plate = (hole: THREE.Vector2[], v: (s: number) => number, group: 0 | 1, up: boolean, ao: number) => {
-      const faces = THREE.ShapeUtils.triangulateShape(contour, [[...hole].reverse()]);
+      const faces = THREE.ShapeUtils.triangulateShape(tri, [[...hole].reverse()]);
       const all = [...contour, ...[...hole].reverse()];
       const ids = all.map((q, k) => band.vert({ u: q.x, s: q.y, v: v(q.y), ao: k < contour.length ? 1 : ao }));
       for (const [a, b, c] of faces) {
@@ -638,6 +649,7 @@ function tipPad(band: Band, c: number, top: (s: number) => number) {
  *  surcos a lo ancho cada 0.8 con 1.9 lisos a cada lado; la de piel es lisa y
  *  más delgada (fotos 5 y 9). */
 export function keeperGeometry(kind: Soft, s: number, len: number): THREE.BufferGeometry {
+  if (kind === "piel") return pielKeeperGeometry(s, len);
   const caucho = kind === "caucho";
   const th = strapThick(kind, s);
   const w = strapWidth(kind, s);
@@ -791,6 +803,112 @@ export function keeperGeometry(kind: Soft, s: number, len: number): THREE.Buffer
   return toStrapSpace(g);
 }
 
+/** Trabilla de PIEL (fotos 5, 9 y 10): un aro fino y blando de becerro, de
+ *  0.9 mm de pared, con las esquinas muy redondas (r 1.6), los dos bordes en
+ *  media caña y una corona de 0.25 mm a lo ancho por arriba. Es un tubo
+ *  cerrado: la sección (un estadio a lo largo de s) recorre el contorno del aro
+ *  y su paralela hacia dentro; sin tapas aparte ni esquinas que se plieguen.
+ *  UV en mm como la cara (u/20, s/69): la piel lisa repite su grano. Color de
+ *  vértice: sombra de contacto por dentro y en los bordes que tocan la correa. */
+function pielKeeperGeometry(s: number, len: number): THREE.BufferGeometry {
+  const th = strapThick("piel", s);
+  const w = strapWidth("piel", s);
+  const wall = 0.9;
+  const rc = 1.6;
+  const crown = 0.25;
+  // Por dentro: la de las 12 (v = 0) y la cola encima (v = th + 0.3).
+  const inU = (w + 0.3) / 2;
+  const v0 = -th / 2 - 0.15;
+  const v1 = 3.5 + strapTop("piel", 118) + 0.15;
+  const W = inU + wall;
+  const zTop = v1 + wall;
+  const zBot = v0 - wall;
+  // Contorno de fuera (u, v) con su normal hacia fuera, antihorario visto
+  // desde −s (u → derecha, v → arriba), empezando abajo en el centro (la
+  // costura de la textura queda escondida debajo).
+  const path: { u: number; v: number; nu: number; nv: number; top: boolean }[] = [];
+  const line = (u0: number, v0_: number, u1: number, v1_: number, nu: number, nv: number, n: number, top = false) => {
+    for (let k = 0; k < n; k++) {
+      const t = k / n;
+      path.push({ u: lerp(u0, u1, t), v: lerp(v0_, v1_, t), nu, nv, top });
+    }
+  };
+  const corner = (cu: number, cv: number, a0: number) => {
+    const n = 8;
+    for (let k = 0; k < n; k++) {
+      const a = a0 + (Math.PI / 2) * (k / n);
+      path.push({ u: cu + rc * Math.cos(a), v: cv + rc * Math.sin(a), nu: Math.cos(a), nv: Math.sin(a), top: Math.sin(a) > 0 });
+    }
+  };
+  line(0, zBot, W - rc, zBot, 0, -1, 3);
+  corner(W - rc, zBot + rc, -Math.PI / 2);
+  line(W, zBot + rc, W, zTop - rc, 1, 0, 3);
+  corner(W - rc, zTop - rc, 0);
+  line(W - rc, zTop, -(W - rc), zTop, 0, 1, 12, true);
+  corner(-(W - rc), zTop - rc, Math.PI / 2);
+  line(-W, zTop - rc, -W, zBot + rc, -1, 0, 3);
+  corner(-(W - rc), zBot + rc, Math.PI);
+  line(-(W - rc), zBot, 0, zBot, 0, -1, 3);
+  // Sección a lo largo de s: cara de fuera (δ = 0), media caña en el borde de
+  // las 6, cara de dentro (δ = wall) y media caña en el borde de las 12.
+  const re = wall / 2;
+  const sa = -len / 2 + re;
+  const sb = len / 2 - re;
+  const prof: { ds: number; d: number }[] = [];
+  for (let k = 0; k < 4; k++) prof.push({ ds: lerp(sa, sb, k / 4), d: 0 });
+  for (let k = 0; k < 8; k++) {
+    const a = -Math.PI / 2 + (Math.PI * k) / 8;
+    prof.push({ ds: sb + re * Math.cos(a), d: re + re * Math.sin(a) });
+  }
+  for (let k = 0; k < 2; k++) prof.push({ ds: lerp(sb, sa, k / 2), d: wall });
+  for (let k = 0; k < 8; k++) {
+    const a = Math.PI / 2 + (Math.PI * k) / 8;
+    prof.push({ ds: sa + re * Math.cos(a), d: re + re * Math.sin(a) });
+  }
+  // Perímetro (mm) para la u de la textura.
+  const per: number[] = [];
+  let acc = 0;
+  path.forEach((p, i) => {
+    if (i > 0) acc += Math.hypot(p.u - path[i - 1].u, p.v - path[i - 1].v);
+    per.push(acc);
+  });
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const col: number[] = [];
+  const idx: number[] = [];
+  for (const q of prof) {
+    for (let j = 0; j < path.length; j++) {
+      const p = path[j];
+      // La corona: la cara de arriba abombada a lo ancho (casi nada por dentro).
+      const c = p.top ? crown * Math.max(0, 1 - (p.u / W) ** 2) * p.nv * (1 - 0.8 * (q.d / wall)) : 0;
+      pos.push(p.u - q.d * p.nu, s + q.ds, p.v - q.d * p.nv + c);
+      uv.push(per[j] / 20, (s + q.ds) / CROCO_TILE_MM);
+      // Sombra: por dentro (sobre la correa) y en los bordes según bajan.
+      const ao = lerp(1, 0.5, smooth(0.15, 0.85, q.d / wall));
+      col.push(ao, ao, ao);
+    }
+  }
+  const N = path.length;
+  const M = prof.length;
+  for (let i = 0; i < M; i++)
+    for (let j = 0; j < N; j++) {
+      const a = i * N + j;
+      const b = i * N + ((j + 1) % N);
+      const c = ((i + 1) % M) * N + ((j + 1) % N);
+      const d = ((i + 1) % M) * N + j;
+      // El contorno va antihorario visto desde −s y la sección avanza en +s
+      // por fuera: (a, d, c) mira hacia fuera.
+      idx.push(a, d, c, a, c, b);
+    }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return toStrapSpace(g);
+}
+
 /** Rectángulo redondeado centrado (puntos antihorarios). */
 export function roundRect2(w: number, h: number, r: number, seg = 5): THREE.Vector2[] {
   const rr = Math.min(r, w / 2, h / 2);
@@ -810,26 +928,29 @@ export function roundRect2(w: number, h: number, r: number, seg = 5): THREE.Vect
   return out;
 }
 
-/** Una puntada (a lo largo de y): hilo de dos cabos retorcidos, Ø0.56, que se
- *  mete en la piel por las dos puntas. */
-function threadGeometry(): THREE.BufferGeometry {
-  const LEN = 2.4;
-  const N = 9;
-  const R = 7;
+/** Una puntada (a lo largo de y): hilo de dos cabos retorcidos, Ø0.56, de
+ *  2.7 mm que se mete en la piel solo en las puntas (sin "hoja" ni "semilla":
+ *  casi una línea continua tono sobre tono, fotos 5 y 10). */
+function threadGeometry(N = 20, R = 8, k = 9.4): THREE.BufferGeometry {
+  const LEN = 2.7;
   const pos: number[] = [];
   const uv: number[] = [];
   const col: number[] = [];
   const idx: number[] = [];
   for (let i = 0; i <= N; i++) {
     const t = (i / N) * 2 - 1;
-    const r0 = 0.27 * Math.pow(Math.max(0, 1 - t ** 6), 0.5) + 0.02;
+    const r0 = 0.27 * Math.pow(Math.max(0, 1 - t ** 14), 0.5) + 0.02;
     for (let j = 0; j < R; j++) {
       const a = (j / R) * Math.PI * 2;
-      const tw = Math.cos(2 * a - t * 5.2);
-      const r = r0 * (1 + 0.16 * tw);
-      pos.push(r * Math.cos(a), (t * LEN) / 2, 0.85 * r * Math.sin(a) - 0.24 * t ** 4);
+      // Dos cabos retorcidos: 3 vueltas por puntada (un hilo de 0.6 mm tuerce
+      // cada milímetro). El contorno casi no cambia (con mucho bulto parecía
+      // una oruga): la torsión la dibuja la raya oscura entre cabo y cabo, en
+      // diagonal. Sin ella, de cerca era un cordón liso de plástico.
+      const tw = Math.cos(2 * a - t * k);
+      const r = r0 * (1 + 0.08 * tw);
+      pos.push(r * Math.cos(a), (t * LEN) / 2, 0.92 * r * Math.sin(a) - 0.2 * t ** 8);
       uv.push(0, 0);
-      const c = (0.82 + 0.18 * tw) * (1 - 0.45 * t ** 6);
+      const c = (0.64 + 0.36 * (0.5 + 0.5 * tw) ** 0.6) * (1 - 0.45 * t ** 14);
       col.push(c, c, c);
     }
     if (i > 0)
@@ -850,14 +971,22 @@ function threadGeometry(): THREE.BufferGeometry {
   return out;
 }
 
-/** Pespunte de la piel (fotos 5, 9 y 10): puntadas Ø0.56 cada 3.0 mm a 1.9 del
- *  canto, medio hundidas y ladeadas 8° alternas, siguiendo el contorno (también
- *  la ojiva), con el agujero oscuro de la aguja entre una y otra. */
+/** Pespunte de la piel (fotos 5, 9 y 10): puntadas Ø0.56 de 2.7 mm cada 3.0 a
+ *  1.9 del canto, medio hundidas y ladeadas 4° (igual en todas, simétricas de
+ *  un canto a otro), siguiendo el contorno (también la ojiva), con el agujerito
+ *  de la aguja entre una y otra. El mismo hilo asoma por el FORRO (p07, p09):
+ *  grupo 0 = cara (hilo del tono), grupo 1 = forro (hilo crema). */
 export function stitchGeometry(S: number, fin: "punta" | "recto"): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
+  const top: THREE.BufferGeometry[] = [];
+  const bot: THREE.BufferGeometry[] = [];
   const pitch = 3.0;
   const cap = threadGeometry();
-  const hole = new THREE.CircleGeometry(0.3, 8).toNonIndexed();
+  // Por el forro, menos caras (5 alrededor) pero la misma torsión.
+  const capB = threadGeometry(14, 6).rotateY(Math.PI);
+  // El agujero de la aguja: Ø0.24, oscuro (con 0.32 y del tono parecía una
+  // cuenta entre puntada y puntada).
+  const hole = new THREE.CircleGeometry(0.12, 10).toNonIndexed();
+  const holeB = hole.clone().rotateY(Math.PI);
   const paint = (g: THREE.BufferGeometry, c: number) => {
     const n = g.getAttribute("position").count;
     g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(n * 3).fill(c), 3));
@@ -874,6 +1003,7 @@ export function stitchGeometry(S: number, fin: "punta" | "recto"): THREE.BufferG
       const [u, x] = tipPoint(hEnd, tip, PAD.stitch, k / 60);
       path.push([u, sTip + x, k / 60]);
     }
+  const tilt = THREE.MathUtils.degToRad(4);
   let acc = 0;
   let half = 1; // medios pasos: impar = puntada, par = agujero
   for (let i = 1; i < path.length; i++) {
@@ -887,30 +1017,53 @@ export function stitchGeometry(S: number, fin: "punta" | "recto"): THREE.BufferG
       const s = lerp(s0, s1, f);
       const ang = Math.atan2(s1 - s0, u1 - u0) - Math.PI / 2;
       const puntada = half % 2 === 1;
-      const v = (THICK.piel(s) / 2) * (1 - 0.22 * smooth(0, 1, t1)) - (puntada ? 0.07 : 0.085);
+      const th = (THICK.piel(s) / 2) * (1 - 0.22 * smooth(0, 0.8, t1));
       for (const side of [-1, 1]) {
-        const g = puntada ? cap.clone() : paint(hole.clone(), 0.12);
-        if (puntada) g.rotateZ(side * ang + (half % 4 === 1 ? 1 : -1) * THREE.MathUtils.degToRad(8));
-        g.translate(side * u, s, v);
-        parts.push(g);
+        const g = puntada ? cap.clone() : paint(hole.clone(), 0.42);
+        if (puntada) g.rotateZ(side * (ang + tilt));
+        g.translate(side * u, s, th - (puntada ? 0.07 : 0.085));
+        top.push(g);
+        const b = puntada ? capB.clone() : paint(holeB.clone(), 0.45);
+        if (puntada) b.rotateZ(side * (ang - tilt));
+        b.translate(side * u, s, -th + (puntada ? 0.07 : 0.085));
+        bot.push(b);
       }
     }
   }
-  cap.dispose();
-  hole.dispose();
-  const out = mergeGeometries(parts);
-  parts.forEach((g) => g.dispose());
+  [cap, capB, hole, holeB].forEach((g) => g.dispose());
+  const a = mergeGeometries(top);
+  const b = mergeGeometries(bot);
+  [...top, ...bot].forEach((g) => g.dispose());
+  const out = mergeGeometries([a, b], true);
+  a.dispose();
+  b.dispose();
   return toStrapSpace(out);
 }
 
 /** Los pasadores que asoman en los dos cantos junto a la caja (r11, r12, p12):
- *  un disco pulido Ø1.0 en el caucho, Ø1.2 con ranura en la piel. */
+ *  un disco pulido Ø1.0 en el caucho; en la piel, Ø1.2 con su ranura (dos
+ *  medias lunas con 0.2 mm entre ellas, como el tornillo del bloque). */
 export function pinGeometry(kind: Soft): THREE.BufferGeometry {
   const r = kind === "caucho" ? 0.5 : 0.6;
   const parts: THREE.BufferGeometry[] = [];
   const s = 1.75;
   const hw = strapWidth(kind, s) / 2;
   for (const side of [1, -1] as const) {
+    if (kind === "piel") {
+      const g = Math.asin(0.1 / r);
+      for (const k of [0, 1]) {
+        const half = new THREE.Shape();
+        half.absarc(0, 0, r, g, Math.PI - g, false);
+        half.closePath();
+        const m = new THREE.ExtrudeGeometry(half, { depth: 0.1, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelOffset: -0.04, bevelSegments: 1, curveSegments: 10 });
+        // La ranura a lo largo de la correa (s); el disco mira hacia fuera.
+        m.rotateZ(k * Math.PI + Math.PI / 2);
+        m.rotateY(side > 0 ? Math.PI / 2 : -Math.PI / 2);
+        m.translate(side * (hw - 0.02), s, -0.25);
+        parts.push(m.index ? m.toNonIndexed() : m);
+      }
+      continue;
+    }
     const disc = new THREE.CylinderGeometry(r * 0.86, r, 0.16, 24, 1).toNonIndexed();
     disc.rotateZ(side > 0 ? -Math.PI / 2 : Math.PI / 2);
     disc.translate(side * (hw + 0.04), s, -0.25);

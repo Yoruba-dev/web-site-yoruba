@@ -78,7 +78,6 @@ import {
 import { L_BOTTOM, chordMatrix, frameMatrix, type Frames, type PoseDriver, type Side, type TrackId } from "./pose";
 import type { Assembly } from "./reveal";
 import {
-  CROCO_GAIN,
   DATE_WHEEL,
   appliqueBox,
   brushStreaks,
@@ -86,9 +85,12 @@ import {
   crocoMaps,
   dateWheel,
   dialTextures,
+  lisaMaps,
   logoNormalMap,
   radialAniso,
   rubberGrain,
+  type CrocoMaps,
+  type LisaMaps,
 } from "./tex/maps";
 import { loadImage } from "./tex/paint";
 
@@ -746,7 +748,45 @@ type Part3D = Assembly["parts"][WatchPart];
  *  medidos en la vista Correa): con el tono de la capa tal cual, las 12 correas
  *  salían ~12 puntos de L más oscuras que su muestra (ΔE medio 13.4). Con esto
  *  quedan en 6. */
-const LUZ = { caucho: 1.3, piel: 1.6, pielLisa: 1.15 } as const;
+const LUZ = { caucho: 1.3, piel: 1.6, pielLisa: 1.15, forro: 1.15 } as const;
+
+/** El forro de TODA correa de piel: becerro liso color crema (p07, p09), sin
+ *  nada estampado. Supuesto (no lo enseña ninguna foto del dueño): el mismo
+ *  crema con cualquier color de piel. Su hilo, un crema algo más oscuro. */
+const FORRO = "#d8c4a4";
+const HILO_FORRO = "#c4b08e";
+/** Reflejo de la cara de la piel: el de un acabado satinado (la mitad del 4 %
+ *  de un dieléctrico): con el reflejo entero y laca, de lado se volvía blanca
+ *  o rosa (revisión parte 2). El brillo propio de cada escama lo da su
+ *  rugosidad (lomo ≈ .3). */
+const PIEL_SPEC = 0.4;
+
+/** Los mapas de la piel, pintados UNA vez por escena (en un rato libre tras la
+ *  entrada, o con la primera piel) y guardados hasta desmontar: cambiar de
+ *  correa no repinta nada (puerta del grupo 7). dispose() solo suelta la GPU:
+ *  los datos siguen y three los vuelve a subir si hacen falta (StrictMode
+ *  desmonta y vuelve a montar los efectos). */
+class PielMaps {
+  private c: CrocoMaps | null = null;
+  private l: LisaMaps | null = null;
+  constructor(
+    private maxAniso: number,
+    private size: number,
+  ) {}
+  croco(): CrocoMaps {
+    return (this.c ??= crocoMaps(this.maxAniso, this.size));
+  }
+  lisa(): LisaMaps {
+    return (this.l ??= lisaMaps(this.maxAniso, this.size));
+  }
+  get pintado(): boolean {
+    return !!this.c && !!this.l;
+  }
+  dispose() {
+    this.c?.dispose();
+    this.l?.dispose();
+  }
+}
 
 // Las recetas de la correa, UNA vez: las usan la correa puesta y el
 // calentamiento (Precompila), que así compila exactamente los mismos programas.
@@ -772,35 +812,49 @@ function rubberMat(part: Part3D, tone: string, grain: THREE.Texture, k: number, 
   );
 }
 
-/** Piel: la cara, con su grabado (color, normales y rugosidad). */
-function crocoTop(part: Part3D, tone: string, maps: { color: THREE.Texture; normal: THREE.Texture; rough: THREE.Texture } | null) {
+/** Piel: la cara, con su grabado PBR (tex/maps.ts → crocoMaps): albedo,
+ *  normales, oclusión de los surcos y rugosidad (lomo satinado, surco áspero).
+ *  Sin laca: el brillo de cada escama es su rugosidad. */
+function crocoTop(part: Part3D, tone: string, maps: { color: THREE.Texture; normal: THREE.Texture; orm: THREE.Texture }, gain: number) {
   return partMat(
     new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(tone).multiplyScalar(CROCO_GAIN * LUZ.piel),
+      color: new THREE.Color(tone).multiplyScalar(gain * LUZ.piel),
       vertexColors: true,
-      map: maps?.color ?? null,
-      normalMap: maps?.normal ?? null,
-      normalScale: new THREE.Vector2(0.9, 0.9),
-      roughnessMap: maps?.rough ?? null,
+      map: maps.color,
+      normalMap: maps.normal,
+      normalScale: new THREE.Vector2(1, 1),
+      roughnessMap: maps.orm,
+      aoMap: maps.orm,
+      aoMapIntensity: 1,
       roughness: 1,
-      clearcoat: 0.2,
-      clearcoatRoughness: 0.5,
+      metalness: 0,
+      specularIntensity: PIEL_SPEC,
     }),
     part,
   );
 }
 
-/** Piel lisa: forro, canto, pared de los agujeros e hilo, en el mismo programa
- *  (la capa de laca de los que no la llevan es simbólica). */
-function crocoPlain(part: Part3D, tone: string, k: number, roughness: number, clearcoat = 1e-3, specularIntensity = 1) {
+/** Piel LISA (forro, canto, trabillas, pared de los agujeros e hilo), todas en
+ *  el mismo programa: su grano de becerro (tex/maps.ts → lisaMaps) con más o
+ *  menos relieve y brillo. `rough` escala la rugosidad del mapa (≈ .6). */
+function pielLisa(
+  part: Part3D,
+  hex: string,
+  k: number,
+  maps: { color: THREE.Texture; normal: THREE.Texture; rough: THREE.Texture },
+  o: { rough: number; normal: number; spec: number },
+) {
   return partMat(
     new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(tone).multiplyScalar(k),
+      color: new THREE.Color(hex).multiplyScalar(k),
       vertexColors: true,
-      roughness,
-      specularIntensity,
-      clearcoat,
-      clearcoatRoughness: 0.4,
+      map: maps.color,
+      normalMap: maps.normal,
+      normalScale: new THREE.Vector2(o.normal, o.normal),
+      roughnessMap: maps.rough,
+      roughness: o.rough,
+      metalness: 0,
+      specularIntensity: o.spec,
     }),
     part,
   );
@@ -819,8 +873,8 @@ function Precompila({ metal, core, part, grain }: { metal: FinishMaterials; core
     const tone = "#808080";
     const mats = [
       rubberMat(part, tone, grain, 1, 1),
-      crocoTop(part, tone, { color: px, normal: px, rough: px }),
-      crocoPlain(part, tone, 1, 1),
+      crocoTop(part, tone, { color: px, normal: px, orm: px }, 1),
+      pielLisa(part, tone, 1, { color: px, normal: px, rough: px }, { rough: 1, normal: 1, spec: 1 }),
       dateFace(part, px),
       logoFace(part, px, px),
     ];
@@ -964,7 +1018,29 @@ function Strap({
   const clasp: ClaspKind = kind === "brazalete" ? "brazalete" : (getClasp(config.cierre)?.id ?? "puas");
   const tone = strapTone(config);
   const build = useDisposable(() => buildStrap(kind, clasp), [kind, clasp]);
-  const croco = useDisposable(() => (kind === "piel" ? crocoMaps(maxAniso) : null), [kind, maxAniso]);
+  // Los mapas de la piel: 512 × 2048 en escritorio, 256 × 1024 en táctil (el
+  // forro, 512² / 256²), para toda la vida de la escena.
+  const pielMaps = useDisposable(
+    () => new PielMaps(maxAniso, typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 256 : 512),
+    [maxAniso],
+  );
+  // Con el reloj ya a la vista (el mismo rato libre que compila lo que no está
+  // puesto), se pintan por si el cliente elige piel: así no cuesta nada.
+  useEffect(() => {
+    if (!precompila || pielMaps.pintado) return;
+    const idle = (f: () => void) =>
+      typeof window.requestIdleCallback === "function" ? window.requestIdleCallback(f, { timeout: 4000 }) : window.setTimeout(f, 300);
+    const stop = (id: number) => (typeof window.cancelIdleCallback === "function" ? window.cancelIdleCallback(id) : window.clearTimeout(id));
+    let b = 0;
+    const a = idle(() => {
+      pielMaps.croco();
+      b = idle(() => pielMaps.lisa());
+    });
+    return () => {
+      stop(a);
+      if (b) stop(b);
+    };
+  }, [precompila, pielMaps]);
 
   // Cambió la forma: re-barrido de correa y cierre (si ya eran reales) y
   // sombra nueva.
@@ -984,25 +1060,38 @@ function Strap({
   // Todos llevan la sombra propia en el color de vértice (geo/strap.ts).
   const band = useDisposable(() => {
     if (kind === "piel") {
-      const top = crocoTop(co, tone, croco);
+      const cro = pielMaps.croco();
+      const lis = pielMaps.lisa();
+      const top = crocoTop(co, tone, cro, cro.gain);
       const L = LUZ.pielLisa;
-      // Forro liso, algo más oscuro y mate.
-      const lining = crocoPlain(co, tone, 0.78 * L, 0.78, 1e-3, 0.5);
-      // Canto pintado, mate (fotos 5 y 9: 0.5–0.8 del tono, sin brillo).
-      const edge = crocoPlain(co, tone, 0.62 * L, 0.6, 0.08);
+      // Forro: becerro crema satinado de grano finísimo (el mismo con todos
+      // los colores; no sigue el tono de la correa).
+      const lining = pielLisa(co, FORRO, LUZ.forro, lis, { rough: 0.85, normal: 0.8, spec: 0.6 });
+      // Canto pintado: más oscuro que la cara, liso y con algo de brillo; el
+      // filo con el forro queda nítido (otro material).
+      const edge = pielLisa(co, tone, 0.5 * L, lis, { rough: 0.55, normal: 0.12, spec: 0.7 });
       // Pared de los agujeros: sin reflejos (dentro no llega el cuarto).
-      const wall = crocoPlain(co, tone, 0.62, 1, 1e-3, 0);
-      // Hilo tono sobre tono.
-      const thread = crocoPlain(co, tone, 0.96 * L, 0.72);
+      const wall = pielLisa(co, tone, 0.62, lis, { rough: 1.4, normal: 0.3, spec: 0 });
+      // Hilo tono sobre tono (× 1.06 la media de la cara; la raya entre cabos
+      // del color de vértice baja su media a ≈ .85, de ahí el 1.12) y, por el
+      // forro, crema.
+      const thread = pielLisa(co, tone, 1.12 * LUZ.piel, lis, { rough: 1.15, normal: 0, spec: 0.5 });
+      const liningThread = pielLisa(co, HILO_FORRO, 1.06 * LUZ.forro, lis, { rough: 1.15, normal: 0, spec: 0.5 });
+      // Trabillas: becerro liso del color de la correa, satinado como la cara.
+      const keeper = pielLisa(co, tone, LUZ.piel, lis, { rough: 0.8, normal: 0.6, spec: 0.3 });
       return {
         top,
         lining,
         edge,
         wall,
         thread,
+        liningThread,
+        keeper,
+        // Lo que sigue el tono de la correa (el forro y su hilo, no).
+        tween: [top, edge, wall, thread, keeper],
         sheen: [] as THREE.MeshPhysicalMaterial[],
-        scale: [CROCO_GAIN * LUZ.piel, 0.78 * L, 0.62 * L, 0.62, 0.96 * L],
-        dispose: () => [top, lining, edge, wall, thread].forEach((m) => m.dispose()),
+        scale: [cro.gain * LUZ.piel, 0.5 * L, 0.62, 1.12 * LUZ.piel, LUZ.piel],
+        dispose: () => [top, lining, edge, wall, thread, liningThread, keeper].forEach((m) => m.dispose()),
       };
     }
     const K = LUZ.caucho;
@@ -1021,10 +1110,10 @@ function Strap({
       scale: [K, 0.92 * K, K, K, K],
       dispose: () => [top, lining, wall].forEach((m) => m.dispose()),
     };
-  }, [kind, croco, grain, co]);
+  }, [kind, pielMaps, grain, co]);
   const bandMats = useMemo(() => [band.top, band.lining, band.edge, band.wall], [band]);
   const colorTween = useMemo(
-    () => new ColorTween(() => [band.top, band.lining, band.edge, band.wall, band.thread], band.scale),
+    () => new ColorTween(() => band.tween ?? [band.top, band.lining, band.edge, band.wall, band.thread], band.scale),
     [band],
   );
   const lastTone = useRef(tone);
@@ -1105,12 +1194,18 @@ function Strap({
         )}
         {s.stitches && (
           <Posed pose={pose} side={sd} track={s.track} geometry={s.stitches}>
-            <PartMesh part="correa" ghost={false} geometry={s.stitches} material={band.thread} frustumCulled={false} />
+            <PartMesh
+              part="correa"
+              ghost={false}
+              geometry={s.stitches}
+              material={band.liningThread ? [band.thread, band.liningThread] : band.thread}
+              frustumCulled={false}
+            />
           </Posed>
         )}
         {s.keepers.map((k, i) => (
           <Posed key={i} pose={pose} side={sd} track="base" geometry={k}>
-            <PartMesh part="correa" geometry={k} material={band.top} frustumCulled={false} />
+            <PartMesh part="correa" geometry={k} material={band.keeper ?? band.top} frustumCulled={false} />
           </Posed>
         ))}
         {b.links && (
