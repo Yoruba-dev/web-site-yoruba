@@ -45,21 +45,28 @@ import {
   BAR_HINGE,
   bridgeOffset,
   buckleGeometries,
+  buckleSwing,
   deployantGeometries,
   foldoverBlades,
   foldoverPushers,
   mirrored,
+  swungMatrix,
+  tongueSwing,
   type Buckle,
   type Deployant,
 } from "./geo/clasp";
 import {
   PIEL,
+  PLIEGUE,
   STRAP_HOLES,
   STRAP_LEN,
   bandGeometry,
   endLinkGeometry,
+  foldGeometry,
   keeperGeometry,
+  keepersFor,
   pinGeometry,
+  setContactShadow,
   stitchGeometry,
   type ClaspKind,
   type StrapKind,
@@ -74,10 +81,12 @@ import {
   partMat,
   strapTone,
   type FinishMaterials,
+  type ToneScale,
 } from "./materials";
-import { L_BOTTOM, chordMatrix, frameMatrix, type Frames, type PoseDriver, type Side, type TrackId } from "./pose";
+import { L_BOTTOM, SLIDE, chordMatrix, frameMatrix, type Frames, type PoseDriver, type Side, type TrackId } from "./pose";
 import type { Assembly } from "./reveal";
 import {
+  CROCO_TILE_MM,
   DATE_WHEEL,
   appliqueBox,
   brushStreaks,
@@ -88,9 +97,10 @@ import {
   lisaMaps,
   logoNormalMap,
   radialAniso,
-  rubberGrain,
+  rubberMaps,
   type CrocoMaps,
   type LisaMaps,
+  type RubberMaps,
 } from "./tex/maps";
 import { loadImage } from "./tex/paint";
 
@@ -178,7 +188,7 @@ function WatchModel({ config, noche, asm, pose, coarse, reduced, tapaView, preco
     const radial = radialAniso(maxAniso);
     const vetas = brushStreaks(maxAniso);
     const date = dateWheel(maxAniso);
-    const grain = rubberGrain(maxAniso);
+    const grain = rubberMaps(maxAniso);
     return { radial, vetas, date, grain, dispose: () => [radial, vetas, date, grain].forEach((t) => t.dispose()) };
   }, [maxAniso]);
   const fin0 = useRef(fin);
@@ -267,6 +277,7 @@ function WatchModel({ config, noche, asm, pose, coarse, reduced, tapaView, preco
         asm={asm}
         pose={pose}
         reduced={reduced}
+        coarse={coarse}
         precompila={precompila}
         onShape={onShape}
       />
@@ -654,37 +665,46 @@ interface SideBuild {
   /** Los pasadores que asoman en los cantos junto a la caja. */
   pins: THREE.BufferGeometry | null;
   stitches: THREE.BufferGeometry | null;
-  keepers: THREE.BufferGeometry[];
-  /** Hojas del desplegable (12) / del plegable del brazalete (6). */
+  /** Hojas del plegable del brazalete (6). */
   blade: THREE.BufferGeometry | null;
   track: TrackId;
 }
 
+/** Lo que solo depende del TIPO de correa (bandas, pespunte, pasadores,
+ *  bloque, eslabones): cambiar de cierre no lo reconstruye ni lo vuelve a
+ *  cristal (hallazgo código 1; hebilla y puente llevan la misma correa). */
 interface StrapBuild {
   kind: StrapKind;
-  clasp: ClaspKind;
   sides: Record<Side, SideBuild>;
   /** El bloque de metal que llena la muesca del asa. */
   endLink: THREE.BufferGeometry;
   links: Bracelet | null;
   /** Plegable del brazalete: las medias lunas bajo la barra lisa. */
   pushers: THREE.BufferGeometry | null;
+  dispose(): void;
+}
+
+/** Lo que depende del cierre: hebilla o puente (con sus hojas, en la de las
+ *  12) y las trabillas, que se colocan según el cierre (keepersFor). */
+interface ClaspBuild {
+  keepers: THREE.BufferGeometry[];
+  /** Piel con hebilla: la vuelta de la correa en la barra y su solapa. */
+  fold: THREE.BufferGeometry | null;
+  blade12: THREE.BufferGeometry | null;
   buckle: Buckle | null;
   deployant: Deployant | null;
   dispose(): void;
 }
 
 function emptySide(track: TrackId): SideBuild {
-  return { band: null, pins: null, stitches: null, keepers: [], blade: null, track };
+  return { band: null, pins: null, stitches: null, blade: null, track };
 }
 
-function buildStrap(kind: StrapKind, clasp: ClaspKind): StrapBuild {
+function buildStrap(kind: StrapKind): StrapBuild {
   const s12 = emptySide("base");
   const s6 = emptySide("base");
   let links: StrapBuild["links"] = null;
   let pushers: StrapBuild["pushers"] = null;
-  let buckle: StrapBuild["buckle"] = null;
-  let deployant: StrapBuild["deployant"] = null;
   if (kind === "brazalete") {
     links = braceletGeometries();
     pushers = foldoverPushers();
@@ -693,45 +713,30 @@ function buildStrap(kind: StrapKind, clasp: ClaspKind): StrapBuild {
     // Hebilla y desplegable llevan LA MISMA correa (foto 10): la de las 12
     // acaba en su barra y la de las 6 conserva punta, agujeros y trabillas.
     const end12 = STRAP_LEN.hebilla12;
-    const { len6, keepers } = STRAP_HOLES[kind];
+    const { len6 } = STRAP_HOLES[kind];
     s12.band = bandGeometry(kind, end12, "recto");
     s6.band = bandGeometry(kind, len6, "punta", CROCO_SHIFT_6);
     s6.track = "cola";
-    s12.keepers = keepers.map((k) => keeperGeometry(kind, k.s, k.len));
     if (kind === "piel") {
       s12.stitches = stitchGeometry(end12, "recto");
       s6.stitches = stitchGeometry(len6, "punta");
     }
-    if (clasp === "puas") buckle = buckleGeometries(kind);
-    else {
-      deployant = deployantGeometries(kind);
-      s12.blade = deployant.blades;
-    }
-  }
-  if (kind !== "brazalete") {
     s12.pins = pinGeometry(kind);
     s6.pins = pinGeometry(kind);
   }
   const endLink = endLinkGeometry();
   const all = (): THREE.BufferGeometry[] => {
     const out: THREE.BufferGeometry[] = [endLink];
-    for (const s of [s12, s6]) {
-      for (const g of [s.band, s.pins, s.stitches, s.blade, ...s.keepers]) if (g) out.push(g);
-    }
+    for (const s of [s12, s6]) for (const g of [s.band, s.pins, s.stitches, s.blade]) if (g) out.push(g);
     if (pushers) out.push(pushers);
-    if (buckle) out.push(buckle.frame, buckle.tongue);
-    if (deployant) out.push(deployant.bridge);
     return out;
   };
   return {
     kind,
-    clasp,
     sides: { "12": s12, "6": s6 },
     endLink,
     links,
     pushers,
-    buckle,
-    deployant,
     dispose: () => {
       all().forEach((g) => g.dispose());
       links?.dispose();
@@ -739,8 +744,45 @@ function buildStrap(kind: StrapKind, clasp: ClaspKind): StrapBuild {
   };
 }
 
-/** El brillo de terciopelo del caucho: su tono con un 25 % de blanco. */
-const sheenOf = (tone: string) => new THREE.Color(tone).lerp(new THREE.Color("#ffffff"), 0.25);
+function buildClasp(kind: StrapKind, clasp: ClaspKind): ClaspBuild {
+  let keepers: THREE.BufferGeometry[] = [];
+  let blade12: THREE.BufferGeometry | null = null;
+  let buckle: Buckle | null = null;
+  let deployant: Deployant | null = null;
+  let fold: THREE.BufferGeometry | null = null;
+  if (kind !== "brazalete") {
+    // La piel vuelve por el forro (alrededor de la barra de la hebilla o de la
+    // del desplegable) hasta dentro de la trabilla fija (la primera): esa
+    // abraza también la solapa.
+    const conPliegue = kind === "piel";
+    keepers = keepersFor(kind, clasp).map((k, i) => keeperGeometry(kind, k.s, k.len, conPliegue && i === 0 ? PLIEGUE.tf + 0.05 : 0));
+    if (conPliegue) fold = foldGeometry(STRAP_LEN.hebilla12, clasp === "puas");
+    if (clasp === "puas") buckle = buckleGeometries(kind);
+    else {
+      deployant = deployantGeometries(kind);
+      blade12 = deployant.blades;
+    }
+  }
+  return {
+    keepers,
+    fold,
+    blade12,
+    buckle,
+    deployant,
+    dispose: () => {
+      keepers.forEach((g) => g.dispose());
+      fold?.dispose();
+      blade12?.dispose();
+      buckle?.frame.dispose();
+      buckle?.tongue.dispose();
+      deployant?.bridge.dispose();
+    },
+  };
+}
+
+/** La sombra de contacto (cola y trabillas) con la correa cerrada; se apaga
+ *  mientras la cola se aparta al abrir (geo/strap.ts setContactShadow). */
+const shadowAt = (t: number) => 1 - THREE.MathUtils.smoothstep(t, 0.04, 0.3);
 
 type Part3D = Assembly["parts"][WatchPart];
 
@@ -749,6 +791,26 @@ type Part3D = Assembly["parts"][WatchPart];
  *  salían ~12 puntos de L más oscuras que su muestra (ΔE medio 13.4). Con esto
  *  quedan en 6. */
 const LUZ = { caucho: 1.3, piel: 1.6, pielLisa: 1.15, forro: 1.15 } as const;
+
+/** Tono del caucho × k, sin pasar de un albedo de 0.9 (lineal): el blanco
+ *  (#ececea × 1.3 = 1.09) salía quemado, una meseta sin forma como de yeso
+ *  (revisión de realismo); los demás tonos no llegan y no cambian. */
+const rubberTone =
+  (k: number): ToneScale =>
+  (c) => {
+    c.multiplyScalar(k);
+    const m = Math.max(c.r, c.g, c.b);
+    return m > 0.9 ? c.multiplyScalar(0.9 / m) : c;
+  };
+
+/** Pintura del canto: el tono × k con un 15 % más de croma (en lineal). */
+const edgeTone =
+  (k: number): ToneScale =>
+  (c) => {
+    const y = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    c.setRGB(y + (c.r - y) * 1.15, y + (c.g - y) * 1.15, y + (c.b - y) * 1.15);
+    return c.multiplyScalar(k);
+  };
 
 /** El forro de TODA correa de piel: becerro liso color crema (p07, p09), sin
  *  nada estampado. Supuesto (no lo enseña ninguna foto del dueño): el mismo
@@ -788,32 +850,54 @@ class PielMaps {
   }
 }
 
+/** Las tres superficies del caucho: rugosidad base (la multiplica el mapa,
+ *  0.62–1.0), reflejo dieléctrico y relieve del grano. */
+// El forro: liso y algo más brillante que la cara, pero con el reflejo
+// rasante (F90 = specularIntensity) a 0.38: con 1.0, por dentro del lazo y de
+// refilón el rojo salía rosa y el azul marino gris claro (tiza).
+// La cara, satinada de molde: rugosidad .46 y el grano a la mitad (y la mitad
+// de fino, RUBBER_TILE_MM): con .56 y .24 de cerca era barro o plástico de
+// piel de naranja y no tenía reflejo (revisión de realismo, fotos 1 y 13).
+const CAUCHO = {
+  cara: { rough: 0.46, spec: 0.85, relief: 0.12 },
+  forro: { k: 0.94, rough: 0.44, spec: 0.38, relief: 0.06 },
+  pared: { rough: 0.8, spec: 0.4, relief: 0.2 },
+} as const;
+
 // Las recetas de la correa, UNA vez: las usan la correa puesta y el
 // calentamiento (Precompila), que así compila exactamente los mismos programas.
-/** Caucho: mate con micro-grano y un pelo de terciopelo de su propio color
- *  (con 0.22 blanco, el interior de la roja salía rosa: PLAN V3 2.6). La cara
- *  lleva el reflejo entero de un dieléctrico (4 %): es el que descuenta el
- *  tono NeutralToneMapping; con 0.35 los oscuros se hundían en negro. */
-function rubberMat(part: Part3D, tone: string, grain: THREE.Texture, k: number, roughness: number, spec = 1, sheen = 0.06) {
+/** Caucho FKM moldeado (PLAN-REALISMO-V3 §2.1; fotos 1, 8, 13, 19, r12–r14):
+ *  SATINADO, no mate de juguete. La cara lleva el micro-grano del molde
+ *  (rubberMaps: relieve de 0.02–0.1 mm y rugosidad moteada) que deja el brillo
+ *  en un reflejo ancho y suave sobre las curvas y los listones; el forro es
+ *  liso y algo más brillante; la pared de los agujeros, mate. Sin terciopelo
+ *  (sheen): blanqueaba el rojo y el naranja de refilón (rosa, tiza). Los tres
+ *  usan los mismos mapas: un solo programa. */
+function rubberMat(part: Part3D, tone: string, maps: RubberMaps, k: number, roughness: number, spec = 1, relief = 0.45) {
   return partMat(
     new THREE.MeshPhysicalMaterial({
       color: new THREE.Color(tone).multiplyScalar(k),
       vertexColors: true,
       roughness,
+      roughnessMap: maps.rough,
       metalness: 0,
       specularIntensity: spec,
-      sheen,
-      sheenRoughness: 0.6,
-      sheenColor: sheenOf(tone),
-      normalMap: grain,
-      normalScale: new THREE.Vector2(0.15, 0.15),
+      normalMap: maps.normal,
+      normalScale: new THREE.Vector2(relief, relief),
     }),
     part,
   );
 }
 
+/** La cara de la piel lleva UV ANISÓTROPAS: u de canto a canto (≈ 19.5 mm por
+ *  unidad) y v a lo largo (69 mm). three (getTangentFrame) normaliza T y B por
+ *  el MAYOR de los dos, así que la pendiente en v (los pliegues transversales,
+ *  los cortes) salía × 0.28 y parecía pintada (revisión de código). El mapa
+ *  guarda las pendientes en mm: se devuelve el factor en normalScale.y. */
+const CROCO_NORMAL_V = CROCO_TILE_MM / 19.5;
+
 /** Piel: la cara, con su grabado PBR (tex/maps.ts → crocoMaps): albedo,
- *  normales, oclusión de los surcos y rugosidad (lomo satinado, surco áspero).
+ *  normales, oclusión de los surcos y rugosidad (lomo semimate, surco áspero).
  *  Sin laca: el brillo de cada escama es su rugosidad. */
 function crocoTop(part: Part3D, tone: string, maps: { color: THREE.Texture; normal: THREE.Texture; orm: THREE.Texture }, gain: number) {
   return partMat(
@@ -822,7 +906,7 @@ function crocoTop(part: Part3D, tone: string, maps: { color: THREE.Texture; norm
       vertexColors: true,
       map: maps.color,
       normalMap: maps.normal,
-      normalScale: new THREE.Vector2(1, 1),
+      normalScale: new THREE.Vector2(1, CROCO_NORMAL_V),
       roughnessMap: maps.orm,
       aoMap: maps.orm,
       aoMapIntensity: 1,
@@ -866,13 +950,13 @@ function pielLisa(
  *  compila sus programas (compileAsync recorre también lo oculto); al seguir
  *  montadas, ninguno se suelta: cambiar de correa no vuelve a compilar (puerta
  *  del grupo 7). */
-function Precompila({ metal, core, part, grain }: { metal: FinishMaterials; core: THREE.Material; part: Part3D; grain: THREE.Texture }) {
+function Precompila({ metal, core, part, grain }: { metal: FinishMaterials; core: THREE.Material; part: Part3D; grain: RubberMaps }) {
   const w = useDisposable(() => {
     const px = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
     px.needsUpdate = true;
     const tone = "#808080";
     const mats = [
-      rubberMat(part, tone, grain, 1, 1),
+      rubberMat(part, tone, grain, 1, 1, 1, 1),
       crocoTop(part, tone, { color: px, normal: px, orm: px }, 1),
       pielLisa(part, tone, 1, { color: px, normal: px, rough: px }, { rough: 1, normal: 1, spec: 1 }),
       dateFace(part, px),
@@ -999,16 +1083,19 @@ function Strap({
   asm,
   pose,
   reduced,
+  coarse,
   precompila,
   onShape,
 }: {
   config: WatchConfig;
   metals: { caja: FinishMaterials; correa: FinishMaterials; cierre: FinishMaterials };
-  grain: THREE.Texture;
+  grain: RubberMaps;
   maxAniso: number;
   asm: Assembly;
   pose: PoseDriver;
   reduced: boolean;
+  /** Pantalla táctil (lo mide WatchScene): mapas de la piel a la mitad. */
+  coarse: boolean;
   precompila: boolean;
   onShape?: () => void;
 }) {
@@ -1017,13 +1104,12 @@ function Strap({
   const kind: StrapKind = getStrap(config.correa)?.tipo ?? "caucho";
   const clasp: ClaspKind = kind === "brazalete" ? "brazalete" : (getClasp(config.cierre)?.id ?? "puas");
   const tone = strapTone(config);
-  const build = useDisposable(() => buildStrap(kind, clasp), [kind, clasp]);
-  // Los mapas de la piel: 512 × 2048 en escritorio, 256 × 1024 en táctil (el
-  // forro, 512² / 256²), para toda la vida de la escena.
-  const pielMaps = useDisposable(
-    () => new PielMaps(maxAniso, typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 256 : 512),
-    [maxAniso],
-  );
+  const build = useDisposable(() => buildStrap(kind), [kind]);
+  const fit = useDisposable(() => buildClasp(kind, clasp), [kind, clasp]);
+  // Los mapas de la piel: 512 × 2048 en escritorio (25 px/mm, para los
+  // primeros planos; ≈ 21 MB con mipmaps), 256 × 1024 en táctil (el forro,
+  // 512² / 256²), para toda la vida de la escena.
+  const pielMaps = useDisposable(() => new PielMaps(maxAniso, coarse ? 256 : 512), [maxAniso, coarse]);
   // Con el reloj ya a la vista (el mismo rato libre que compila lo que no está
   // puesto), se pintan por si el cliente elige piel: así no cuesta nada.
   useEffect(() => {
@@ -1042,15 +1128,43 @@ function Strap({
     };
   }, [precompila, pielMaps]);
 
-  // Cambió la forma: re-barrido de correa y cierre (si ya eran reales) y
-  // sombra nueva.
-  const lastShape = useRef(`${kind}|${clasp}`);
+  // La sombra de las trabillas sigue al cierre (sin rehacer la banda) y la de
+  // contacto se apaga al abrir la correa.
   useLayoutEffect(() => {
-    const key = `${kind}|${clasp}`;
-    if (lastShape.current === key) return;
-    lastShape.current = key;
+    const bands = [build.sides["12"].band, build.sides["6"].band];
+    const apply = (t: number) => {
+      const k = shadowAt(t);
+      for (const g of bands) if (g) setContactShadow(g, clasp, k);
+      // Las trabillas de piel se aplastan cuando la cola ya salió de ellas.
+      const c = THREE.MathUtils.smoothstep(t, SLIDE.t1, SLIDE.t1 + 0.15);
+      for (const g of fit.keepers) if (g.userData.colapso) g.userData.colapso.k = c;
+    };
+    apply(pose.t);
+    pose.onPose = apply;
+    // (abierta: las trabillas recién montadas se colocaron sin aplastar)
+    if (pose.t > 0) pose.applyPose(pose.t);
+    invalidate();
+    return () => {
+      if (pose.onPose === apply) pose.onPose = undefined;
+    };
+  }, [build, fit, clasp, pose, invalidate]);
+
+  // Cambió la forma: re-barrido de lo que cambió (la correa solo si cambió de
+  // tipo; el cierre si cambió él o la correa) y sombra nueva.
+  const lastShape = useRef({ kind, clasp });
+  useLayoutEffect(() => {
+    const last = lastShape.current;
+    if (last.kind === kind && last.clasp === clasp) return;
+    lastShape.current = { kind, clasp };
     const t = performance.now();
-    const a = asm.resweep("correa", t);
+    // La correa también se re-barre si el cierre cambia lo que le toca: las
+    // trabillas del caucho van a otro sitio (s 69.3 ↔ 65) y la piel gana o
+    // pierde su vuelta en la barra (antes saltaban de golpe mientras el cierre
+    // se barría 450 ms: revisión de código).
+    const keepersMoved =
+      kind !== "brazalete" && last.kind === kind && (kind === "piel" || keepersFor(kind, last.clasp)[0]?.s !== keepersFor(kind, clasp)[0]?.s);
+    // (piel: la vuelta cambia de ranura con el cierre)
+    const a = (last.kind !== kind || keepersMoved) && asm.resweep("correa", t);
     const b = asm.resweep("cierre", t);
     onShape?.();
     if (a || b) invalidate();
@@ -1067,61 +1181,63 @@ function Strap({
       // Forro: becerro crema satinado de grano finísimo (el mismo con todos
       // los colores; no sigue el tono de la correa).
       const lining = pielLisa(co, FORRO, LUZ.forro, lis, { rough: 0.85, normal: 0.8, spec: 0.6 });
-      // Canto pintado: más oscuro que la cara, liso y con algo de brillo; el
-      // filo con el forro queda nítido (otro material).
-      const edge = pielLisa(co, tone, 0.5 * L, lis, { rough: 0.55, normal: 0.12, spec: 0.7 });
-      // Pared de los agujeros: sin reflejos (dentro no llega el cuarto).
-      const wall = pielLisa(co, tone, 0.62, lis, { rough: 1.4, normal: 0.3, spec: 0 });
+      // Canto pintado (y la capa de arriba en la pared de cada agujero): la
+      // pintura del canto en el color de la correa, más oscura y algo más
+      // saturada, lisa y con brillo de pintura (no el gris de una regleta de
+      // plástico: revisión de realismo).
+      const edge = pielLisa(co, tone, 0.55 * L, lis, { rough: 0.45, normal: 0.12, spec: 0.4 });
       // Hilo tono sobre tono (× 1.06 la media de la cara; la raya entre cabos
-      // del color de vértice baja su media a ≈ .85, de ahí el 1.12) y, por el
+      // del color de vértice baja su media a ≈ .83, de ahí el 1.15) y, por el
       // forro, crema.
-      const thread = pielLisa(co, tone, 1.12 * LUZ.piel, lis, { rough: 1.15, normal: 0, spec: 0.5 });
+      const thread = pielLisa(co, tone, 1.15 * LUZ.piel, lis, { rough: 1.15, normal: 0, spec: 0.5 });
       const liningThread = pielLisa(co, HILO_FORRO, 1.06 * LUZ.forro, lis, { rough: 1.15, normal: 0, spec: 0.5 });
-      // Trabillas: becerro liso del color de la correa, satinado como la cara.
-      const keeper = pielLisa(co, tone, LUZ.piel, lis, { rough: 0.8, normal: 0.6, spec: 0.3 });
+      // Trabillas: la cara con el grabado (top), los bordes pintados (edge) y
+      // por dentro, piel lisa del tono en sombra.
+      const keeperIn = pielLisa(co, tone, LUZ.piel, lis, { rough: 0.8, normal: 0.6, spec: 0.3 });
       return {
         top,
         lining,
         edge,
-        wall,
+        // (la piel no usa el grupo 3: la pared de sus agujeros va en canto + forro)
+        wall: edge,
         thread,
         liningThread,
-        keeper,
+        keeper: [top, edge, keeperIn] as THREE.Material[],
         // Lo que sigue el tono de la correa (el forro y su hilo, no).
-        tween: [top, edge, wall, thread, keeper],
-        sheen: [] as THREE.MeshPhysicalMaterial[],
-        scale: [cro.gain * LUZ.piel, 0.5 * L, 0.62, 1.12 * LUZ.piel, LUZ.piel],
-        dispose: () => [top, lining, edge, wall, thread, liningThread, keeper].forEach((m) => m.dispose()),
+        tween: [top, edge, thread, keeperIn],
+        scale: [cro.gain * LUZ.piel, edgeTone(0.55 * L), 1.15 * LUZ.piel, LUZ.piel] as ToneScale[],
+        dispose: () => [top, lining, edge, thread, liningThread, keeperIn].forEach((m) => m.dispose()),
       };
     }
     const K = LUZ.caucho;
-    const rubber = (k: number, roughness: number, spec?: number, sheen?: number) => rubberMat(co, tone, grain, k, roughness, spec, sheen);
-    const top = rubber(K, 0.62);
-    // El forro se ve de refilón: con el reflejo entero se volvía rosado.
-    const lining = rubber(0.92 * K, 0.75, 0.35);
-    const wall = rubber(K, 1, 0, 1e-3);
+    const rubber = (k: number, roughness: number, spec: number, relief: number) => rubberMat(co, tone, grain, k, roughness, spec, relief);
+    // Cara: satinada con el grano del molde.
+    const top = rubber(K, CAUCHO.cara.rough, CAUCHO.cara.spec, CAUCHO.cara.relief);
+    // Forro: liso (el molde pulido) y algo más brillante (r12, r13).
+    const lining = rubber(CAUCHO.forro.k * K, CAUCHO.forro.rough, CAUCHO.forro.spec, CAUCHO.forro.relief);
+    // Pared de los agujeros: limpia y mate (dentro no llega el cuarto).
+    const wall = rubber(K, CAUCHO.pared.rough, CAUCHO.pared.spec, CAUCHO.pared.relief);
     return {
       top,
       lining,
       edge: top,
       wall,
       thread: top,
-      sheen: [top, lining, wall],
-      scale: [K, 0.92 * K, K, K, K],
+      liningThread: null,
+      keeper: top as THREE.Material | THREE.Material[],
+      tween: [top, lining, wall],
+      scale: [rubberTone(K), rubberTone(CAUCHO.forro.k * K), rubberTone(K)] as ToneScale[],
       dispose: () => [top, lining, wall].forEach((m) => m.dispose()),
     };
   }, [kind, pielMaps, grain, co]);
   const bandMats = useMemo(() => [band.top, band.lining, band.edge, band.wall], [band]);
-  const colorTween = useMemo(
-    () => new ColorTween(() => band.tween ?? [band.top, band.lining, band.edge, band.wall, band.thread], band.scale),
-    [band],
-  );
+  const foldMats = useMemo(() => [band.top, band.lining, band.edge, band.wall, band.thread], [band]);
+  const colorTween = useMemo(() => new ColorTween(() => band.tween, band.scale), [band]);
   const lastTone = useRef(tone);
   useEffect(() => {
     if (lastTone.current === tone) return;
     lastTone.current = tone;
     colorTween.start(tone, performance.now(), reduced ? 0 : 250);
-    band.sheen.forEach((m) => m.sheenColor.copy(sheenOf(tone)));
     invalidate();
   }, [tone, band, colorTween, reduced, invalidate]);
   useLayoutEffect(() => {
@@ -1132,6 +1248,10 @@ function Strap({
     if (colorTween.step(performance.now())) invalidate();
   });
   const coreMat = useDisposable(() => partMat(new THREE.MeshStandardMaterial({ color: "#1d1d1d", roughness: 0.9, metalness: 0.2 }), co), [co]);
+  // El alma del brazalete: metal en sombra (se ve por las juntas); los
+  // orificios de los pasadores, oscuros (mismo programa que coreMat).
+  const coreBody = useDisposable(() => partMat(new THREE.MeshStandardMaterial({ color: "#5a5a5a", roughness: 0.55, metalness: 0.85 }), co), [co]);
+  const coreMats = useMemo(() => [coreBody, coreMat], [coreBody, coreMat]);
 
   const cm = metals.correa;
   const km = metals.cierre;
@@ -1141,32 +1261,27 @@ function Strap({
   const endLinkMats = useMemo(() => [cm.polished, cm.brushed], [cm]);
 
   // — Piezas rígidas del cierre ————————————————————————————————————————
-  // La hebilla gira sobre su barra al abrir (deja salir la cola) y la púa,
-  // además, se levanta 25° en los primeros 120 ms de los 750: t =
-  // easeInOutCubic(k) = 4k³ al principio → k = ∛(t/4).
+  // Al abrir, la hebilla gira hacia fuera sobre su barra y la púa cae hacia
+  // dentro (geo/clasp.ts buckleSwing / tongueSwing), antes de que la cola se
+  // deslice (pose.ts SLIDE).
+  const f = fit;
   const placeBuckle = useMemo(
-    () => (fr: Frames, t: number, out: THREE.Matrix4) => {
-      frameMatrix(fr, L_BOTTOM, 0, out);
-      return b.buckle ? swivel(out, b.buckle.pivot, buckleSwing(t)) : out;
-    },
-    [b],
+    () => (fr: Frames, t: number, out: THREE.Matrix4) =>
+      f.buckle ? swungMatrix(fr, f.buckle.pivot, buckleSwing(t), out) : frameMatrix(fr, L_BOTTOM, 0, out),
+    [f],
   );
   const placeTongue = useMemo(
-    () => (fr: Frames, t: number, out: THREE.Matrix4) => {
-      frameMatrix(fr, L_BOTTOM, 0, out);
-      if (!b.buckle) return out;
-      const lift = THREE.MathUtils.degToRad(25) * Math.min(1, Math.cbrt(Math.max(0, t) / 4) / (120 / 750));
-      return swivel(out, b.buckle.pivot, buckleSwing(t) + lift);
-    },
-    [b],
+    () => (fr: Frames, t: number, out: THREE.Matrix4) =>
+      f.buckle ? swungMatrix(fr, f.buckle.pivot, tongueSwing(t), out) : frameMatrix(fr, L_BOTTOM, 0, out),
+    [f],
   );
   // El puente va prendido a la cola (la lengüeta en su agujero): al abrir se
   // va con ella.
   const placeBridge = useMemo(() => {
-    const s6 = b.deployant?.s6 ?? L_BOTTOM;
+    const s6 = f.deployant?.s6 ?? L_BOTTOM;
     const off = bridgeOffset(s6);
     return (fr: Frames, _t: number, out: THREE.Matrix4) => mirrored(frameMatrix(fr, s6, 0, out)).multiply(off);
-  }, [b]);
+  }, [f]);
   // La barra del plegable se voltea hacia el forro por su bisagra.
   const placeBar = useMemo(
     () => (fr: Frames, t: number, out: THREE.Matrix4) => {
@@ -1179,6 +1294,7 @@ function Strap({
   const side = (sd: Side) => {
     const s = b.sides[sd];
     const mirror = sd === "6";
+    const blade = mirror ? s.blade : f.blade12;
     return (
       <group scale={[1, mirror ? -1 : 1, 1]} key={sd}>
         {(kind !== "piel" || PIEL.final === "terminal") && <PartMesh part="correa" geometry={b.endLink} material={endLinkMats} />}
@@ -1203,15 +1319,21 @@ function Strap({
             />
           </Posed>
         )}
-        {s.keepers.map((k, i) => (
-          <Posed key={i} pose={pose} side={sd} track="base" geometry={k}>
-            <PartMesh part="correa" geometry={k} material={band.keeper ?? band.top} frustumCulled={false} />
+        {!mirror && f.fold && (
+          <Posed pose={pose} side={sd} track="base" geometry={f.fold}>
+            <PartMesh part="correa" geometry={f.fold} material={foldMats} frustumCulled={false} />
           </Posed>
-        ))}
+        )}
+        {!mirror &&
+          f.keepers.map((k, i) => (
+            <Posed key={i} pose={pose} side={sd} track="base" geometry={k}>
+              <PartMesh part="correa" geometry={k} material={band.keeper} frustumCulled={false} />
+            </Posed>
+          ))}
         {b.links && (
           <>
             <Posed pose={pose} side={sd} track="base" geometry={b.links.sides[sd].core}>
-              <PartMesh part="correa" ghost={false} geometry={b.links.sides[sd].core} material={coreMat} frustumCulled={false} />
+              <PartMesh part="correa" ghost={false} geometry={b.links.sides[sd].core} material={coreMats} frustumCulled={false} />
             </Posed>
             <Links pose={pose} side={sd} part="correa" geometry={b.links.plate} material={cm.brushed} slots={b.links.sides[sd].slots.plates} />
             <Links pose={pose} side={sd} part="correa" ghost={false} geometry={b.links.moon} material={cm.polished} slots={b.links.sides[sd].slots.plates} />
@@ -1221,9 +1343,9 @@ function Strap({
             <Links pose={pose} side={sd} part="correa" ghost={false} geometry={b.links.blockBase} material={cm.brushed} slots={b.links.sides[sd].slots.blocks} />
           </>
         )}
-        {s.blade && (
-          <Posed pose={pose} side={sd} track="base" geometry={s.blade}>
-            <PartMesh part="cierre" geometry={s.blade} material={km.brushed} frustumCulled={false} />
+        {blade && (
+          <Posed pose={pose} side={sd} track="base" geometry={blade}>
+            <PartMesh part="cierre" geometry={blade} material={km.brushed} frustumCulled={false} />
           </Posed>
         )}
         {!mirror && b.links && b.pushers && (
@@ -1232,19 +1354,19 @@ function Strap({
             <PartMesh part="cierre" edges geometry={b.pushers} material={km.polished} />
           </Rigid>
         )}
-        {!mirror && b.buckle && (
+        {!mirror && f.buckle && (
           <>
             <Rigid pose={pose} side="12" track="base" place={placeBuckle}>
-              <PartMesh part="cierre" edges geometry={b.buckle.frame} material={km.polished} />
+              <PartMesh part="cierre" edges geometry={f.buckle.frame} material={km.polished} />
             </Rigid>
             <Rigid pose={pose} side="12" track="base" place={placeTongue}>
-              <PartMesh part="cierre" edges geometry={b.buckle.tongue} material={km.polished} />
+              <PartMesh part="cierre" edges geometry={f.buckle.tongue} material={km.polished} />
             </Rigid>
           </>
         )}
-        {!mirror && b.deployant && (
+        {!mirror && f.deployant && (
           <Rigid pose={pose} side="6" track="cola" place={placeBridge}>
-            <PartMesh part="cierre" edges geometry={b.deployant.bridge} material={km.polished} />
+            <PartMesh part="cierre" edges geometry={f.deployant.bridge} material={km.polished} />
           </Rigid>
         )}
       </group>
@@ -1268,7 +1390,3 @@ function swivel(m: THREE.Matrix4, p: THREE.Vector3, a: number): THREE.Matrix4 {
   _rot.makeTranslation(p.x, p.y, p.z).multiply(_r2.makeRotationX(a)).multiply(_r3.makeTranslation(-p.x, -p.y, -p.z));
   return m.multiply(_rot);
 }
-
-/** Lo que se levanta la hebilla mientras sale la cola (y cómo vuelve). */
-const buckleSwing = (t: number) =>
-  THREE.MathUtils.degToRad(62) * THREE.MathUtils.smoothstep(t, 0, 0.3) * (1 - 0.85 * THREE.MathUtils.smoothstep(t, 0.7, 1));

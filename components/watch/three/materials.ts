@@ -226,17 +226,27 @@ export class FinishTween {
 }
 
 /** Interpola un color de material (las correas, 250 ms). */
+/** Cómo sale el color de un material a partir del tono: un factor, o una
+ *  función (lo cambia en sitio; p. ej. el canto pintado, algo más saturado). */
+export type ToneScale = number | ((c: THREE.Color) => THREE.Color);
+
 export class ColorTween {
   private from = new THREE.Color();
   private to = new THREE.Color();
   private t0 = 0;
   private on = false;
-  constructor(private mats: () => (THREE.Material & { color: THREE.Color })[], private scale: number[] = []) {}
+  /** El tono actual (sin escalar): de él parte la siguiente transición. */
+  private cur = new THREE.Color();
+  private has = false;
+  constructor(private mats: () => (THREE.Material & { color: THREE.Color })[], private scale: ToneScale[] = []) {}
 
   start(hex: string, now: number, dur = 250) {
     const ms = this.mats();
     if (!ms.length) return;
-    this.from.copy(ms[0].color).multiplyScalar(1 / (this.scale[0] ?? 1));
+    const s0 = this.scale[0] ?? 1;
+    if (this.has) this.from.copy(this.cur);
+    else if (typeof s0 === "number") this.from.copy(ms[0].color).multiplyScalar(1 / s0);
+    else this.from.set(hex);
     this.to.set(hex);
     this.t0 = now;
     this.on = dur > 0;
@@ -245,8 +255,14 @@ export class ColorTween {
   }
   private dur = 250;
   private apply(e: number) {
-    const c = this.from.clone().lerp(this.to, e);
-    this.mats().forEach((m, i) => m.color.copy(c).multiplyScalar(this.scale[i] ?? 1));
+    const c = this.cur.copy(this.from).lerp(this.to, e);
+    this.has = true;
+    this.mats().forEach((m, i) => {
+      const k = this.scale[i] ?? 1;
+      m.color.copy(c);
+      if (typeof k === "number") m.color.multiplyScalar(k);
+      else k(m.color);
+    });
   }
   step(now: number): boolean {
     if (!this.on) return false;

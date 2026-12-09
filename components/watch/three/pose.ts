@@ -225,9 +225,23 @@ export type TrackId =
 export interface TrackTables {
   closed: Float32Array;
   open: Float32Array;
-  /** Solo "cola": la cola ya separada (la primera parte de la apertura). */
-  lifted?: Float32Array;
+  /** Solo "cola": la cola SALIENDO de la trabilla, de cerrada (0) a fuera
+   *  (último): ver SLIDE. */
+  slide?: Float32Array[];
 }
+
+/** Apertura de la correa de agujeros, en orden (hallazgo realismo 8; antes la
+ *  cola se levantaba DENTRO de la trabilla y la atravesaba ~120 ms):
+ *   1. t 0–T0: la hebilla gira y la púa sale de su agujero (WatchModel);
+ *   2. t T0–T1: la cola se DESLIZA hacia el cierre, pegada a la de las 12,
+ *      hasta que su punta sale de la trabilla (`r` mm); lo que sobra queda en
+ *      una comba de la de las 6 entre su asa y el cierre (se afloja);
+ *   3. t T1–1: se abre. La de las 12 espera a WAIT12.
+ *  `c`: punto de la cola (arco desde su asa) donde la comba vuelve a apoyarse,
+ *  pasado el punto de abajo. La punta (arco 125 / 122.5) queda en la de las 12
+ *  en s = 2·L_BOTTOM − 125 + r: con r 35, en s ≈ 76, fuera de las trabillas
+ *  (hebilla 64.8–73.8, puente 60.5–69.5). */
+export const SLIDE = { t0: 0.12, t1: 0.4, wait12: 0.45, r: 35, c: L_BOTTOM + 3, steps: 14 } as const;
 
 /** Grueso de la correa de las 6 (para la cola sobre la de las 12). */
 const COLA = { th: 3.2, gap: 0.3 } as const;
@@ -273,6 +287,49 @@ function tailPath(d: (s: number) => number): [number, number][] {
   return out;
 }
 
+/** Tramo de la comba (mm de arco de la cola, desde su asa): empieza pasada la
+ *  salida recta del asa y acaba antes de c, en suave (pendiente cero). */
+const COMBA = { from: 10, before: 8 } as const;
+
+/** El trazo de la cola deslizada `r` mm (ver SLIDE): el trazo cerrado con una
+ *  comba HACIA FUERA (desplazado h·sin² por su normal) entre COMBA.from y
+ *  c − COMBA.before, de altura justa para que el asa → c mida c + r; de c en
+ *  adelante, el trazo cerrado: la punta retrocede r por encima de la de las 12
+ *  sin despegarse de ella. (Antes, una Hermite del asa a c: con poca holgura
+ *  atajaba por DENTRO de la muñeca, hasta 1.7 mm junto al cierre, contra las
+ *  hojas del desplegable.) */
+function slidPath(path: readonly [number, number][], c: number, r: number): [number, number][] {
+  const n = path.length;
+  const acc = [0];
+  for (let i = 1; i < n; i++) acc.push(acc[i - 1] + Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]));
+  const a0 = COMBA.from;
+  const b0 = c - COMBA.before;
+  // Normal hacia fuera (N = (−t_z, t_y)) por diferencias centradas.
+  const nrm = path.map((_, i) => {
+    const p = path[Math.max(0, i - 1)];
+    const q = path[Math.min(n - 1, i + 1)];
+    const l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+    return [-(q[1] - p[1]) / l, (q[0] - p[0]) / l] as const;
+  });
+  const w = acc.map((s) => (s <= a0 || s >= b0 ? 0 : Math.sin((Math.PI * (s - a0)) / (b0 - a0)) ** 2));
+  const iC = acc.findIndex((s) => s >= c);
+  const bumped = (h: number): [number, number][] => path.map((p, i) => [p[0] + h * w[i] * nrm[i][0], p[1] + h * w[i] * nrm[i][1]]);
+  const lenTo = (pts: [number, number][]) => {
+    let L = 0;
+    for (let i = 1; i <= iC; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    return L;
+  };
+  const want = acc[iC] + r;
+  let lo = 0;
+  let hi = 60;
+  for (let it = 0; it < 40; it++) {
+    const h = (lo + hi) / 2;
+    if (lenTo(bumped(h)) < want) lo = h;
+    else hi = h;
+  }
+  return bumped((lo + hi) / 2);
+}
+
 const tableCache = new Map<TrackId, TrackTables>();
 
 /** Las tablas de una pista (memo: son las mismas para toda la vida). */
@@ -288,12 +345,11 @@ export function trackTables(id: TrackId): TrackTables {
     // La correa pasa por el marco de la hebilla (centrado abajo) y sube por
     // fuera de la de las 12, a un grueso de ella.
     const d = (s: number) => (COLA.th + COLA.gap) * smooth(L_BOTTOM - 7, L_BOTTOM + 6.5, s);
-    const dLift = (s: number) => d(s) + 4 * smooth(L_BOTTOM - 9.5, L_BOTTOM + 3.5, s);
-    out = {
-      closed: tableFromPath(tailPath(d)).table.kappa,
-      open,
-      lifted: tableFromPath(tailPath(dLift)).table.kappa,
-    };
+    const path = tailPath(d);
+    const closed = tableFromPath(path).table.kappa;
+    const slide = [closed];
+    for (let k = 1; k <= SLIDE.steps; k++) slide.push(tableFromPath(slidPath(path, SLIDE.c, (SLIDE.r * k) / SLIDE.steps)).table.kappa);
+    out = { closed, open, slide };
   }
   tableCache.set(id, out);
   return out;
@@ -316,6 +372,13 @@ export function poseGeometry(g: THREE.BufferGeometry, fr: Frames): void {
   const NN = nor.array as Float32Array;
   const { py, pz, ty, tz } = fr;
   const last = fr.n - 1;
+  // Aplastado (trabillas de piel con la correa abierta): v ≤ a igual, v ≥ b
+  // baja D, y entre medias se comprime (monótono: nada se cruza).
+  const co = g.userData.colapso as { a: number; b: number; D: number; k: number } | undefined;
+  const cD = co ? co.D * co.k : 0;
+  const cA = co ? co.a : 0;
+  const cB = co ? co.b : 1;
+  const cF = 1 - cD / (cB - cA);
   for (let i = 0, o = 0; i < loc.count; i++, o += 3) {
     const s = L[o] / DS;
     let k = Math.floor(s);
@@ -330,7 +393,8 @@ export function poseGeometry(g: THREE.BufferGeometry, fr: Frames): void {
     const Py = py[k] * g0 + py[k + 1] * f + Ty * ex;
     const Pz = pz[k] * g0 + pz[k + 1] * f + Tz * ex;
     const u = L[o + 1];
-    const v = L[o + 2];
+    let v = L[o + 2];
+    if (cD > 0 && v > cA) v = v >= cB ? v - cD : cA + (v - cA) * cF;
     // N = (−Tz, Ty) en (y, z).
     P[o] = u;
     P[o + 1] = Py - v * Tz;
@@ -451,6 +515,8 @@ export class PoseDriver {
   private dirtyBounds = false;
   /** Cambió la forma (para rehornear la sombra al acabar). */
   onSettled?: () => void;
+  /** Cada pose nueva (la correa apaga con ella su sombra de contacto). */
+  onPose?: (t: number) => void;
 
   private track(side: Side, id: TrackId): TrackState {
     const key = `${side}:${id}`;
@@ -465,15 +531,20 @@ export class PoseDriver {
 
   private integrate(tr: TrackState, t: number) {
     const tb = trackTables(tr.id);
-    if (tr.id === "cola" && tb.lifted) {
-      // La cola se separa primero (0–30 %), luego se abre.
-      if (t < 0.3) mixKappa(tb.closed, tb.lifted, t / 0.3, tr.tmp);
-      else mixKappa(tb.lifted, tb.open, (t - 0.3) / 0.7, tr.tmp);
+    if (tr.id === "cola" && tb.slide) {
+      // Quieta mientras sale la púa, se desliza fuera de la trabilla y se abre.
+      const k = tb.slide;
+      if (t <= SLIDE.t0) tr.tmp.set(tb.closed);
+      else if (t < SLIDE.t1) {
+        const f = ((t - SLIDE.t0) / (SLIDE.t1 - SLIDE.t0)) * (k.length - 1);
+        const i = Math.min(Math.floor(f), k.length - 2);
+        mixKappa(k[i], k[i + 1], f - i, tr.tmp);
+      } else mixKappa(k[k.length - 1], tb.open, (t - SLIDE.t1) / (1 - SLIDE.t1), tr.tmp);
     } else {
       // Con cola (hebilla o puente), la de las 12 espera debajo a que la cola
       // se aparte: si no, la atravesaría al abrirse hacia fuera.
       const wait = tr.side === "12" && this.hasCola();
-      mixKappa(tb.closed, tb.open, wait ? Math.max(0, (t - 0.42) / 0.58) : t, tr.tmp);
+      mixKappa(tb.closed, tb.open, wait ? Math.max(0, (t - SLIDE.wait12) / (1 - SLIDE.wait12)) : t, tr.tmp);
     }
     integratePose(tr.tmp, tr.frames);
   }
@@ -532,6 +603,7 @@ export class PoseDriver {
   /** Coloca todo con la pose `t` (lo usa también la foto de estudio). */
   applyPose(t: number) {
     this.t = t;
+    this.onPose?.(t);
     this.tracks.forEach((tr) => this.integrate(tr, t));
     this.geos.forEach((key, g) => {
       const tr = this.tracks.get(key);

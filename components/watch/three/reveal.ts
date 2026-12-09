@@ -101,7 +101,9 @@ function sweepOf(p: WatchPart, abierta: boolean): Sweep {
     case "correa":
       return abierta ? { dir: X, v0: -12, v1: 12 } : { dir: NZ, v0: 0, v1: 62 };
     case "cierre":
-      return abierta ? { dir: X, v0: -12, v1: 12 } : { dir: NZ, v0: 40, v1: 63 };
+      // Abierta, la hebilla (correa + 6.3) y el puente con sus pulsadores
+      // llegan a ±14.2: con ±12 los extremos asomaban antes del barrido.
+      return abierta ? { dir: X, v0: -15, v1: 15 } : { dir: NZ, v0: 40, v1: 63 };
     case "tapa":
       return { dir: X, v0: -16, v1: 16 };
   }

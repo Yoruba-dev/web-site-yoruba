@@ -45,8 +45,11 @@ export const VIEWS: Readonly<Record<View3D, ViewDef>> = {
   tres4: { az: 0.62, pol: 1.16, target: [0, -3, -20], R: 46 },
   lado: { az: 1.4, pol: 1.4, target: [0, -1, -27], R: 44 },
   esfera: { az: 0.1, pol: 1.47, target: [0, 0, 1], R: 21 },
-  // R 22 como máximo; ver viewRadius (el grabado legible, R1.3).
-  tapa: { az: Math.PI, pol: 1.55, target: [0, 0, -7.2], R: 22 },
+  // R 22 como máximo; ver viewRadius (el grabado legible, R1.3). Un poco
+  // desde arriba (10°) y el objetivo hacia las 12 (viewTarget; el de aquí es
+  // el de la foto de estudio): además de la tapa entera se ve el forro de la
+  // correa abierta junto al bloque. Abajo se corta solo el asa de las 6.
+  tapa: { az: Math.PI, pol: 1.38, target: [0, 3, -7.2], R: 22 },
   cierre: { az: 2.55, pol: 2.05, target: [0, -6, -54], R: 22 },
   // La cara de la correa (PLAN-REALISMO-V3 2.5). R 34 corta la caja por abajo
   // a 1000 × 800; 38 es un punto de partida.
@@ -74,6 +77,21 @@ const CAP_PX = { fino: 24, tactil: 16 } as const;
 /** El campo grabado (Ø25.2) con aire: el radio mínimo del encuadre de la tapa. */
 const TAPA_R_MIN = 13.5;
 
+/** Lo más que sube el objetivo de la tapa hacia las 12 (mm). */
+const TAPA_TY_MAX = 7.5;
+
+/** Objetivo de una vista con radio de encuadre R. En la tapa sube hacia las
+ *  12 lo que deja el campo grabado dentro del cuadro (su borde queda a
+ *  TAPA_R_MIN del centro): con pantalla holgada (R 22) se ven 7.5 mm más del
+ *  forro de la correa abierta sobre el bloque; con R 13.5 (lo justo para el
+ *  grabado), ninguno. (Con 3 fijos el forro apenas asomaba y con R 13.5 se
+ *  cortaba el pie del campo.) */
+export function viewTarget(v: View3D, R: number): readonly [number, number, number] {
+  const t = VIEWS[v].target;
+  if (v !== "tapa") return t;
+  return [t[0], Math.min(TAPA_TY_MAX, Math.max(0, R - TAPA_R_MIN)), t[2]];
+}
+
 /** Radio de encuadre de una vista. La tapa se acerca lo justo para que el
  *  grabado se lea (R1.3) sin cortar el campo: R = clamp(R_letra, 13.5, 22).
  *  El resto, el de la tabla. */
@@ -86,7 +104,8 @@ export function viewRadius(
 ): number {
   const R = VIEWS[v].R;
   if (v !== "tapa") return R;
-  const pxmm = (coarse ? CAP_PX.tactil : CAP_PX.fino) / CAP_MM;
+  // (la tapa se ve un pelo inclinada: las letras se acortan por cos)
+  const pxmm = (coarse ? CAP_PX.tactil : CAP_PX.fino) / CAP_MM / Math.cos(Math.PI / 2 - VIEWS.tapa.pol);
   const tan = Math.tan(((FOV / 2) * Math.PI) / 180);
   const d = Math.max(1, H) / (2 * pxmm * tan);
   const m = Math.min(Math.max(40, W - ins.left - ins.right), Math.max(40, H - ins.top - ins.bottom));
@@ -251,7 +270,8 @@ export function CameraRig({
     const def = VIEWS[v];
     const ins = insets.get();
     st.view = v;
-    st.fit = fitDistance(viewRadius(v, size.width, size.height, ins, coarse), size.width, size.height, ins);
+    const R = viewRadius(v, size.width, size.height, ins, coarse);
+    st.fit = fitDistance(R, size.width, size.height, ins);
     // refit escala por nf/prev: prev tiene que ser el encaje de ESTA vista.
     // Con el de la anterior, el siguiente cambio de recuadros o de tamaño
     // multiplicaría la distancia por R_nueva/R_vieja (la esfera desbordada,
@@ -262,7 +282,7 @@ export function CameraRig({
     st.az.g = st.az.x + wrap(def.az - st.az.x);
     st.pol.g = def.pol;
     st.logD.g = Math.log(st.fit);
-    [st.tx.g, st.ty.g, st.tz.g] = def.target;
+    [st.tx.g, st.ty.g, st.tz.g] = viewTarget(v, R);
     st.showcase = null;
     if (opts.cut || reduced) {
       springs.forEach((s) => s.snap());

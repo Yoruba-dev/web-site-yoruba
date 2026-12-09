@@ -157,6 +157,34 @@ import { getStrap, withStrapType, type WatchField } from "../lib/watch";
 import * as THREE from "three";
 import { caseGeometries } from "../components/watch/three/geo/case";
 import { Z as DIAL_Z, appliedGeometries, dateWellGeometry, dialBackGeometry, dialDiscGeometry, swordHand } from "../components/watch/three/geo/dialParts";
+import {
+  BAR_BACK,
+  SLOT,
+  STRAP_HOLES,
+  STRAP_LEN,
+  bandGeometry,
+  endLinkGeometry,
+  foldGeometry,
+  keeperGeometry,
+  keepersFor,
+  pinGeometry,
+  stitchGeometry,
+  strapThick,
+} from "../components/watch/three/geo/strap";
+import { braceletGeometries } from "../components/watch/three/geo/bracelet";
+import {
+  TONGUE_T,
+  bridgeOffset,
+  buckleGeometries,
+  buckleSwing,
+  deployantGeometries,
+  foldoverBlades,
+  foldoverPushers,
+  mirrored,
+  swungMatrix,
+  tongueSwing,
+} from "../components/watch/three/geo/clasp";
+import { DS, PoseDriver, SLIDE, frameMatrix, integratePose, mixKappa, newFrames, trackTables } from "../components/watch/three/pose";
 
 let failures = 0;
 let checks = 0;
@@ -1874,6 +1902,413 @@ section("3D geometry: every face points where its normal does (no inside-out par
   check("dial back", back);
   const nb = back.getAttribute("normal");
   ok(nb.getZ(0) < -0.99, "the back of the dial looks at the wrist (−z)");
+});
+
+// ===========================================================================
+// CORREAS Y CIERRES EN 3D (revisión parte 2, código 7): cada pieza sin NaN,
+// con las caras del lado de su normal y cerrada alrededor de los agujeros; y
+// la apertura de la correa sin meter una pieza dentro de otra.
+// ===========================================================================
+section("3D straps and clasps: finite, wound right, closed around every hole; the opening never runs one piece through another", () => {
+  /** Vista "en recto" (x = u, y = s, z = v): las piezas de correa guardan su
+   *  forma en aLocal / aNLocal (s, u, v); las rígidas, en position / normal. */
+  const flat = (g: THREE.BufferGeometry) => {
+    const L = g.getAttribute("aLocal");
+    const NL = g.getAttribute("aNLocal");
+    const P = L ?? g.getAttribute("position");
+    const N = NL ?? g.getAttribute("normal");
+    const n = P.count;
+    const pos = new Float64Array(n * 3);
+    const nor = new Float64Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      // (s, u, v) → (u, s, v): el cambio de orden invierte el giro, así que se deshace.
+      pos.set(L ? [P.getY(i), P.getX(i), P.getZ(i)] : [P.getX(i), P.getY(i), P.getZ(i)], i * 3);
+      nor.set(NL ? [N.getY(i), N.getX(i), N.getZ(i)] : [N.getX(i), N.getY(i), N.getZ(i)], i * 3);
+    }
+    const idx = g.index ? Array.from(g.index.array as ArrayLike<number>) : Array.from({ length: n }, (_, i) => i);
+    return { pos, nor, idx, n };
+  };
+  type Flat = ReturnType<typeof flat>;
+  const nonFinite = (g: THREE.BufferGeometry) => {
+    let bad = 0;
+    for (const k of ["position", "normal", "aLocal", "aNLocal"]) {
+      const a = g.getAttribute(k);
+      if (!a) continue;
+      for (let i = 0; i < a.array.length; i++) if (!Number.isFinite(a.array[i] as number)) bad++;
+    }
+    return bad;
+  };
+  const against = (f: Flat) => {
+    let bad = 0;
+    let total = 0;
+    const v = (i: number) => new THREE.Vector3(f.pos[i * 3], f.pos[i * 3 + 1], f.pos[i * 3 + 2]);
+    const nv = (i: number) => new THREE.Vector3(f.nor[i * 3], f.nor[i * 3 + 1], f.nor[i * 3 + 2]);
+    for (let t = 0; t + 2 < f.idx.length; t += 3) {
+      const [a, b, c] = [v(f.idx[t]), v(f.idx[t + 1]), v(f.idx[t + 2])];
+      const face = b.sub(a).cross(c.sub(a));
+      if (face.length() < 1e-9) continue;
+      total++;
+      if (face.dot(nv(f.idx[t]).add(nv(f.idx[t + 1])).add(nv(f.idx[t + 2]))) <= 0) bad++;
+    }
+    return { bad, total };
+  };
+  /** Bordes abiertos (de un solo triángulo) tras soldar los vértices que
+   *  coinciden; cada uno con su punto medio (u, s, v). */
+  const openEdges = (f: Flat) => {
+    const id = new Map<string, number>();
+    const pts: number[][] = [];
+    const weld = (i: number) => {
+      const p = [f.pos[i * 3], f.pos[i * 3 + 1], f.pos[i * 3 + 2]];
+      const k = p.map((x) => Math.round(x * 1e4)).join(",");
+      let j = id.get(k);
+      if (j === undefined) {
+        j = pts.length;
+        id.set(k, j);
+        pts.push(p);
+      }
+      return j;
+    };
+    const uses = new Map<string, number>();
+    for (let t = 0; t + 2 < f.idx.length; t += 3) {
+      const tri = [weld(f.idx[t]), weld(f.idx[t + 1]), weld(f.idx[t + 2])];
+      if (tri[0] === tri[1] || tri[1] === tri[2] || tri[0] === tri[2]) continue;
+      for (let e = 0; e < 3; e++) {
+        const [a, b] = [tri[e], tri[(e + 1) % 3]].sort((x, y) => x - y);
+        uses.set(`${a}_${b}`, (uses.get(`${a}_${b}`) ?? 0) + 1);
+      }
+    }
+    const out: { a: number[]; b: number[]; m: number[] }[] = [];
+    for (const [k, c] of uses) {
+      if (c !== 1) continue;
+      const [a, b] = k.split("_").map((x) => pts[Number(x)]);
+      out.push({ a, b, m: a.map((x, i) => (x + b[i]) / 2) });
+    }
+    return out;
+  };
+  /** Distancia de p al segmento ab. */
+  const segDist = (p: number[], a: number[], b: number[]) => {
+    const ab = a.map((x, i) => b[i] - x);
+    const t = Math.max(0, Math.min(1, ab.reduce((s, x, i) => s + x * (p[i] - a[i]), 0) / (ab.reduce((s, x) => s + x * x, 0) || 1)));
+    return Math.hypot(...p.map((x, i) => x - (a[i] + t * ab[i])));
+  };
+  /** Bordes abiertos con hueco de verdad: los de una junta en T (su punto
+   *  medio cae sobre otro borde abierto) no dejan ver nada. */
+  const gaps = (edges: ReturnType<typeof openEdges>) => edges.filter((e) => !edges.some((o) => o !== e && segDist(e.m, o.a, o.b) < 1e-3));
+  /** Volumen CON SIGNO (mm³, Σ a·(b × c) / 6): positivo si las caras miran
+   *  hacia fuera. `against` solo ve un triángulo girado entre vecinos bien
+   *  girados (las normales salen del mismo giro con computeVertexNormals): una
+   *  pieza ENTERA del revés lo pasa. El signo vale también para las bandas
+   *  abiertas (revisión de código). */
+  const signedVolume = (f: Flat) => {
+    let V = 0;
+    const P = f.pos;
+    for (let t = 0; t + 2 < f.idx.length; t += 3) {
+      const [a, b, c] = [f.idx[t] * 3, f.idx[t + 1] * 3, f.idx[t + 2] * 3];
+      V +=
+        P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) -
+        P[a + 1] * (P[b] * P[c + 2] - P[b + 2] * P[c]) +
+        P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c]);
+    }
+    return V / 6;
+  };
+  const check = (name: string, g: THREE.BufferGeometry) => {
+    ok(nonFinite(g) === 0, `${name}: ${nonFinite(g)} non-finite values`);
+    const f = flat(g);
+    const r = against(f);
+    ok(r.total > 0 && r.bad === 0, `${name}: ${r.bad} of ${r.total} triangles face against their normal`);
+    const V = signedVolume(f);
+    ok(V > 0, `${name}: signed volume ${V.toFixed(1)} mm³ (inside out if ≤ 0)`);
+  };
+
+  for (const kind of ["caucho", "piel"] as const) {
+    const { len6, holes } = STRAP_HOLES[kind];
+    const S12 = STRAP_LEN.hebilla12;
+    const b6 = bandGeometry(kind, len6, "punta");
+    const b12 = bandGeometry(kind, S12, "recto");
+    check(`${kind} band (6, tip)`, b6);
+    check(`${kind} band (12, square end)`, b12);
+    // Alrededor de cada agujero, la banda está cerrada (sin grietas: código 0).
+    const inHole = (m: number[]) => holes.some((h) => Math.abs(m[1] - h) < 1.8);
+    const open6 = openEdges(flat(b6)).filter((e) => inHole(e.m));
+    ok(open6.length === 0, `${kind} band (6): ${open6.length} open edges inside a hole zone`);
+    // El extremo de las 12: redondeado y con la ranura de la púa, sin hueco
+    // (las juntas en T de la ranura y la arista en que se cierra no cuentan).
+    const slot0 = S12 - BAR_BACK - SLOT.back;
+    const end12 = gaps(openEdges(flat(b12)).filter((e) => e.m[1] > slot0 - 0.5 && e.m[1] < S12 - 1e-3));
+    ok(end12.length === 0, `${kind} band (12): ${end12.length} open gaps at the folded end and the tongue slot`);
+    for (const clasp of ["puas", "desplegable"] as const) keepersFor(kind, clasp).forEach((k, i) => check(`${kind} keeper ${i + 1} (${clasp})`, keeperGeometry(kind, k.s, k.len)));
+    check(`${kind} spring pins`, pinGeometry(kind));
+    const bk = buckleGeometries(kind);
+    check(`${kind} buckle frame`, bk.frame);
+    check(`${kind} buckle tongue`, bk.tongue);
+    const dp = deployantGeometries(kind);
+    check(`${kind} deployant bridge`, dp.bridge);
+    check(`${kind} deployant blades`, dp.blades);
+  }
+  check("leather fold at the buckle bar", foldGeometry(STRAP_LEN.hebilla12));
+  check("stitches (12)", stitchGeometry(STRAP_LEN.hebilla12, "recto"));
+  check("stitches (6)", stitchGeometry(STRAP_HOLES.piel.len6, "punta"));
+  check("end link block", endLinkGeometry());
+  const br = braceletGeometries();
+  for (const k of ["plate", "moon", "block", "blockBase", "bar"] as const) check(`bracelet ${k}`, br[k]);
+  for (const sd of ["12", "6"] as const) for (const k of ["first", "last", "core"] as const) check(`bracelet ${sd} ${k}`, br.sides[sd][k]);
+  check("fold-over pushers", foldoverPushers());
+  check("fold-over blades", foldoverBlades());
+
+  // Autoprueba: una banda a la que le falta la pared de un agujero, o con un
+  // NaN, tiene que caer.
+  {
+    const kind = "caucho";
+    const { len6, holes } = STRAP_HOLES[kind];
+    const g = bandGeometry(kind, len6, "punta");
+    const f = flat(g);
+    const h = holes[3];
+    const th = strapThick(kind, h) / 2;
+    const keep: number[] = [];
+    for (let t = 0; t + 2 < f.idx.length; t += 3) {
+      const c = [0, 1, 2].map((k) => (f.pos[f.idx[t] * 3 + k] + f.pos[f.idx[t + 1] * 3 + k] + f.pos[f.idx[t + 2] * 3 + k]) / 3);
+      const wall = Math.abs(c[1] - h) < 1.7 && Math.abs(c[0]) < 2.7 && Math.abs(c[2]) < th - 0.05;
+      if (!wall) keep.push(f.idx[t], f.idx[t + 1], f.idx[t + 2]);
+    }
+    ok(keep.length < f.idx.length, "self-test: the hole wall was found");
+    const broken = openEdges({ ...f, idx: keep }).filter((e) => Math.abs(e.m[1] - h) < 1.8);
+    ok(broken.length > 0, `self-test: a band without one hole wall must be caught (${broken.length} open edges)`);
+    const nan = g.clone();
+    (nan.getAttribute("aLocal").array as Float32Array)[5] = NaN;
+    ok(nonFinite(nan) > 0, "self-test: a NaN in aLocal must be caught");
+    // Una trabilla de piel ENTERA del revés (giro invertido y normales
+    // recalculadas: el error del que avisa geo/strap.ts) tiene que caer por el
+    // volumen, aunque `against` no la vea.
+    const k = STRAP_HOLES.piel.keepers[0];
+    const kg = keeperGeometry("piel", k.s, k.len);
+    const kf = flat(kg);
+    const rev = { ...kf, idx: kf.idx.map((_, i) => kf.idx[i - (i % 3) + (2 - (i % 3))]) };
+    ok(signedVolume(kf) > 0 && signedVolume(rev) < 0, `self-test: an inside-out leather keeper must be caught (volume ${signedVolume(kf).toFixed(1)} → ${signedVolume(rev).toFixed(1)} mm³)`);
+  }
+
+  // — La apertura (revisión parte 2, realismo 8) ——————————————————————————————
+  /** Triángulos en una rejilla de 1 mm: distancia CON SIGNO de un punto a la
+   *  superficie más cercana a menos de R (< 0 = dentro del material). */
+  class Tris {
+    private cells = new Map<string, number[]>();
+    constructor(
+      private t: Float64Array,
+      private flip: number,
+      /** Solo los triángulos que tocan esta caja (los puntos que se van a medir, ± R). */
+      near?: THREE.Box3,
+    ) {
+      for (let i = 0; i < t.length; i += 9) {
+        const lo = [0, 1, 2].map((k) => Math.floor(Math.min(t[i + k], t[i + 3 + k], t[i + 6 + k])));
+        const hi = [0, 1, 2].map((k) => Math.floor(Math.max(t[i + k], t[i + 3 + k], t[i + 6 + k])));
+        if (near && (hi[0] + 1 < near.min.x || lo[0] > near.max.x || hi[1] + 1 < near.min.y || lo[1] > near.max.y || hi[2] + 1 < near.min.z || lo[2] > near.max.z)) continue;
+        for (let x = lo[0]; x <= hi[0]; x++)
+          for (let y = lo[1]; y <= hi[1]; y++)
+            for (let z = lo[2]; z <= hi[2]; z++) {
+              const k = `${x},${y},${z}`;
+              let c = this.cells.get(k);
+              if (!c) this.cells.set(k, (c = []));
+              c.push(i);
+            }
+      }
+    }
+    sd(p: THREE.Vector3, R = 2): number {
+      const a = new THREE.Vector3();
+      const b = new THREE.Vector3();
+      const c = new THREE.Vector3();
+      const q = new THREE.Vector3();
+      const tri = new THREE.Triangle();
+      const nrm = new THREE.Vector3();
+      const seen = new Set<number>();
+      let best = Infinity;
+      let sign = 1;
+      let align = 0;
+      for (let x = Math.floor(p.x - R); x <= Math.floor(p.x + R); x++)
+        for (let y = Math.floor(p.y - R); y <= Math.floor(p.y + R); y++)
+          for (let z = Math.floor(p.z - R); z <= Math.floor(p.z + R); z++)
+            for (const i of this.cells.get(`${x},${y},${z}`) ?? []) {
+              if (seen.has(i)) continue;
+              seen.add(i);
+              const t = this.t;
+              tri.set(a.set(t[i], t[i + 1], t[i + 2]), b.set(t[i + 3], t[i + 4], t[i + 5]), c.set(t[i + 6], t[i + 7], t[i + 8]));
+              tri.closestPointToPoint(p, q);
+              const d = q.distanceTo(p);
+              tri.getNormal(nrm);
+              // En un empate (el punto más cercano en una arista o un vértice
+              // compartidos) manda la cara que mira más de frente al punto.
+              const k = q.sub(p).negate().dot(nrm);
+              const al = d > 1e-9 ? Math.abs(k) / d : 1;
+              if (d < best - 1e-6 || (d < best + 1e-6 && al > align)) {
+                best = Math.min(best, d);
+                align = al;
+                sign = (k >= 0 ? 1 : -1) * this.flip;
+              }
+            }
+      return best === Infinity ? Infinity : sign * best;
+    }
+  }
+  /** Triángulos de una geometría ya posada, en el mundo (m). */
+  const worldTris = (g: THREE.BufferGeometry, m: THREE.Matrix4) => {
+    const P = g.getAttribute("position");
+    const idx = g.index ? Array.from(g.index.array as ArrayLike<number>) : Array.from({ length: P.count }, (_, i) => i);
+    const out = new Float64Array(idx.length * 3);
+    const v = new THREE.Vector3();
+    idx.forEach((j, k) => {
+      v.fromBufferAttribute(P, j).applyMatrix4(m);
+      out.set([v.x, v.y, v.z], k * 3);
+    });
+    return out;
+  };
+  const worldPts = (g: THREE.BufferGeometry, m: THREE.Matrix4, keep: (i: number) => boolean = () => true) => {
+    const P = g.getAttribute("position");
+    const out: THREE.Vector3[] = [];
+    for (let i = 0; i < P.count; i++) if (keep(i)) out.push(new THREE.Vector3().fromBufferAttribute(P, i).applyMatrix4(m));
+    return out;
+  };
+  /** Lo que más se mete un punto de `pts` en los triángulos `tris` (mm; 0 si
+   *  nada); `flip` = −1 si la pieza va reflejada (la de las 6). */
+  const depth = (pts: THREE.Vector3[], tris: Float64Array, flip: number) => {
+    if (!pts.length) return 0;
+    const box = new THREE.Box3().setFromPoints(pts).expandByScalar(2);
+    const into = new Tris(tris, flip, box);
+    return pts.reduce((d, p) => (box.containsPoint(p) ? Math.max(d, -Math.min(0, into.sd(p))) : d), 0);
+  };
+  const ID = new THREE.Matrix4();
+  const MIRROR = new THREE.Matrix4().makeScale(1, -1, 1);
+
+  // La cola se desliza por su trazo cerrado (la trabilla no la corta) y su
+  // comba sale hacia fuera, nunca hacia la muñeca (donde van las hojas).
+  {
+    const tb = trackTables("cola");
+    const rest = integratePose(tb.closed, newFrames());
+    const fr = newFrames();
+    const tmp = new Float32Array(tb.closed.length);
+    const sdRest = (y: number, z: number, upto: number) => {
+      let best = Infinity;
+      let sg = 1;
+      for (let i = 0; i + 1 < upto; i++) {
+        const [ay, az, by, bz] = [rest.py[i], rest.pz[i], rest.py[i + 1], rest.pz[i + 1]];
+        const [dy, dz] = [by - ay, bz - az];
+        const t = Math.max(0, Math.min(1, ((y - ay) * dy + (z - az) * dz) / (dy * dy + dz * dz)));
+        const d = Math.hypot(y - ay - t * dy, z - az - t * dz);
+        if (d < best) {
+          best = d;
+          sg = Math.sign((y - ay - t * dy) * -rest.tz[i] + (z - az - t * dz) * rest.ty[i]) || 1;
+        }
+      }
+      return sg * best;
+    };
+    let off = 0;
+    let inward = 0;
+    for (let t = SLIDE.t0; t <= SLIDE.t1 + 1e-9; t += 0.01) {
+      const f = ((t - SLIDE.t0) / (SLIDE.t1 - SLIDE.t0)) * (tb.slide!.length - 1);
+      const i = Math.min(Math.floor(f), tb.slide!.length - 2);
+      mixKappa(tb.slide![i], tb.slide![i + 1], f - i, tmp);
+      integratePose(tmp, fr);
+      const r = (SLIDE.r * f) / (tb.slide!.length - 1);
+      for (let s = SLIDE.c + r + 4; s <= 125; s += 0.5) {
+        const [a, b] = [Math.round(s / DS), Math.round((s - r) / DS)];
+        off = Math.max(off, Math.abs(-(fr.py[a] - rest.py[b]) * rest.tz[b] + (fr.pz[a] - rest.pz[b]) * rest.ty[b]));
+      }
+      for (let s = 5; s < SLIDE.c + r; s += 1) inward = Math.min(inward, sdRest(fr.py[Math.round(s / DS)], fr.pz[Math.round(s / DS)], Math.round((SLIDE.c + 25) / DS)));
+    }
+    ok(off < 0.1, `opening: the sliding tail leaves its closed path by ${off.toFixed(3)} mm (max 0.1)`);
+    ok(inward > -0.1, `opening: the tail's slack dips ${(-inward).toFixed(3)} mm towards the wrist (max 0.1)`);
+  }
+
+  // Hebilla: tras caer la púa (TONGUE_T), ni la púa entra en la cola ni la
+  // cola en la púa; el cuerpo de la cola no entra en la trabilla más que el
+  // juego de la pose (0.3) y la almohadilla de la punta queda dentro de su
+  // pared (1.5). `swing` permite probar la púa vieja (autoprueba).
+  const pinOpening = (kind: "caucho" | "piel", swing: (t: number) => number, ts: readonly number[]) => {
+    const pd = new PoseDriver();
+    const b6 = bandGeometry(kind, STRAP_HOLES[kind].len6, "punta");
+    const b12 = bandGeometry(kind, STRAP_LEN.hebilla12, "recto");
+    pd.addGeometry(b6, "6", "cola");
+    pd.addGeometry(b12, "12", "base");
+    const keepers = keepersFor(kind, "puas").map((k) => keeperGeometry(kind, k.s, k.len));
+    keepers.forEach((g) => pd.addGeometry(g, "12", "base"));
+    const bk = buckleGeometries(kind);
+    const tongue = new THREE.Object3D();
+    pd.addRigid(tongue, "12", "base", (fr, t, out) => swungMatrix(fr, bk.pivot, swing(t), out));
+    const loc = b6.getAttribute("aLocal");
+    const body = (i: number) => loc.getZ(i) <= strapThick(kind, loc.getX(i)) / 2 + 0.01;
+    const r = { tongueInTail: 0, tailInTongue: 0, bodyInKeeper: 0, tailInKeeper: 0, barOff: 0 };
+    const sBar = STRAP_LEN.hebilla12 - BAR_BACK;
+    for (const t of ts) {
+      pd.applyPose(t);
+      // La barra sigue dentro del extremo de la de las 12, abierta o cerrada.
+      const fr = pd.frames("12", "base");
+      const axis = bk.pivot.clone().applyMatrix4(swungMatrix(fr, bk.pivot, 0, new THREE.Matrix4()));
+      r.barOff = Math.max(r.barOff, axis.distanceTo(new THREE.Vector3().applyMatrix4(frameMatrix(fr, sBar))));
+      const tail = worldTris(b6, MIRROR);
+      const tg = worldTris(bk.tongue, tongue.matrix);
+      const tgPts = worldPts(bk.tongue, tongue.matrix);
+      const tgBox = new THREE.Box3().setFromPoints(tgPts).expandByScalar(2);
+      r.tongueInTail = Math.max(r.tongueInTail, depth(tgPts, tail, -1));
+      r.tailInTongue = Math.max(r.tailInTongue, depth(worldPts(b6, MIRROR).filter((p) => tgBox.containsPoint(p)), tg, 1));
+      for (const kg of keepers) {
+        const kt = worldTris(kg, ID);
+        const kBox = new THREE.Box3().setFromPoints(worldPts(kg, ID)).expandByScalar(2);
+        r.bodyInKeeper = Math.max(r.bodyInKeeper, depth(worldPts(b6, MIRROR, body).filter((p) => kBox.containsPoint(p)), kt, 1));
+        r.tailInKeeper = Math.max(r.tailInKeeper, depth(worldPts(b6, MIRROR).filter((p) => kBox.containsPoint(p)), kt, 1));
+      }
+    }
+    return r;
+  };
+  const after = [TONGUE_T + 0.01, 0.06, 0.09, 0.12, 0.16, 0.2, 0.24, 0.28, 0.32, 0.36, 0.4, 0.45, 0.5, 0.6, 0.8, 1];
+  for (const kind of ["caucho", "piel"] as const) {
+    const r = pinOpening(kind, tongueSwing, after);
+    if (process.env.DEBUG_APERTURA) console.log(`    ${kind} hebilla:`, JSON.stringify(r));
+    ok(r.barOff < 0.1, `${kind} opening: the buckle bar leaves the end of its strap by ${r.barOff.toFixed(2)} mm (max 0.1)`);
+    ok(r.tongueInTail < 0.05, `${kind} opening: the tongue goes ${r.tongueInTail.toFixed(2)} mm into the tail (max 0.05)`);
+    ok(r.tailInTongue < 0.05, `${kind} opening: the tail goes ${r.tailInTongue.toFixed(2)} mm into the tongue (max 0.05)`);
+    ok(r.bodyInKeeper < 0.3, `${kind} opening: the tail goes ${r.bodyInKeeper.toFixed(2)} mm into a keeper (max 0.3)`);
+    ok(r.tailInKeeper < 1.2, `${kind} opening: the tip pad goes ${r.tailInKeeper.toFixed(2)} mm into a keeper's 1.5 mm wall (max 1.2)`);
+  }
+  // Autoprueba: la púa de antes (subía con la hebilla y 25° más) atravesaba la cola.
+  {
+    const old = (t: number) => buckleSwing(t) + THREE.MathUtils.degToRad(25) * THREE.MathUtils.smoothstep(t, 0, 0.8 * SLIDE.t0);
+    const r = pinOpening("caucho", old, [0.2, 0.3]);
+    if (process.env.DEBUG_APERTURA) console.log("    púa vieja:", JSON.stringify(r));
+    ok(r.tongueInTail > 0.5, `self-test: the old rising tongue must be caught (${r.tongueInTail.toFixed(2)} mm into the tail)`);
+  }
+
+  // Desplegable: las hojas (en las 12) no entran en la cola, ni el puente
+  // (prendido a la cola) en la correa de las 12.
+  for (const kind of ["caucho", "piel"] as const) {
+    const pd = new PoseDriver();
+    const b6 = bandGeometry(kind, STRAP_HOLES[kind].len6, "punta");
+    const b12 = bandGeometry(kind, STRAP_LEN.hebilla12, "recto");
+    const dp = deployantGeometries(kind);
+    pd.addGeometry(b6, "6", "cola");
+    pd.addGeometry(b12, "12", "base");
+    pd.addGeometry(dp.blades, "12", "base");
+    const bridge = new THREE.Object3D();
+    const offM = bridgeOffset(dp.s6);
+    pd.addRigid(bridge, "6", "cola", (fr, _t, out) => mirrored(frameMatrix(fr, dp.s6, 0, out)).multiply(offM));
+    let bladesInTail = 0;
+    let tailInBlades = 0;
+    let bridgeIn12 = 0;
+    for (const t of [0, 0.06, 0.12, 0.16, 0.2, 0.24, 0.28, 0.32, 0.36, 0.4, 0.5, 0.7, 1]) {
+      pd.applyPose(t);
+      // (el puente se pinta en el grupo de las 12: `mirrored` ya lo refleja)
+      const bw = bridge.matrix;
+      const blPts = worldPts(dp.blades, ID);
+      const blBox = new THREE.Box3().setFromPoints(blPts).expandByScalar(2);
+      const d = [
+        depth(blPts, worldTris(b6, MIRROR), -1),
+        depth(worldPts(b6, MIRROR).filter((p) => blBox.containsPoint(p)), worldTris(dp.blades, ID), 1),
+        depth(worldPts(dp.bridge, bw), worldTris(b12, ID), 1),
+      ];
+      if (process.env.DEBUG_APERTURA) console.log(`    ${kind} t ${t}: hojas→cola ${d[0].toFixed(2)} cola→hojas ${d[1].toFixed(2)} puente→12 ${d[2].toFixed(2)}`);
+      bladesInTail = Math.max(bladesInTail, d[0]);
+      tailInBlades = Math.max(tailInBlades, d[1]);
+      bridgeIn12 = Math.max(bridgeIn12, d[2]);
+    }
+    ok(bladesInTail < 0.1, `${kind} deployant opening: the blades go ${bladesInTail.toFixed(2)} mm into the tail (max 0.1)`);
+    ok(tailInBlades < 0.1, `${kind} deployant opening: the tail goes ${tailInBlades.toFixed(2)} mm into the blades (max 0.1)`);
+    ok(bridgeIn12 < 0.05, `${kind} deployant opening: the bridge goes ${bridgeIn12.toFixed(2)} mm into the 12 o'clock strap (max 0.05)`);
+  }
 });
 
 console.log(`\n${checks - failures}/${checks} checks passed`);

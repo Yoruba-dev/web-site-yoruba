@@ -622,7 +622,8 @@ const toLin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) *
  *  sube de canto a canto. c: el surco largo que parte la fila en dos escamas
  *  grandes (u −3…+2, medido). fl/fr: los surcos de los flancos; subL/subR:
  *  los cortes de las escamas pequeñas de cada flanco (mm desde el pliegue).
- *  part: un surco a medias dentro de una escama grande [u0, y0, u1, y1]. */
+ *  (Los "surcos a medias" de antes se leían como un bulto suelto en la
+ *  escama: fuera.) */
 interface CrocoRow {
   y: number;
   bulge: number;
@@ -632,39 +633,41 @@ interface CrocoRow {
   fr: number;
   subL: readonly number[];
   subR: readonly number[];
-  part: readonly (readonly [number, number, number, number])[];
 }
 
 /** El dibujo "bambú" de las fotos 5, 9, 10, p14 y p16: en el centro dos
  *  escamas grandes por fila (rectángulos largos), y hacia los cantos escamas
  *  más pequeñas (3–4 mm de ancho, 4–7 de largo) que no casan entre filas. */
 const CROCO_ROWS: readonly CrocoRow[] = [
-  { y: 10.2, bulge: 0.55, tilt: 0.35, c: -1.9, fl: -6.4, fr: 6.1, subL: [6.2, 11.9], subR: [4.4, 10.1, 14.2], part: [] },
-  { y: 27.0, bulge: 0.45, tilt: -0.4, c: 1.5, fl: -6.0, fr: 6.6, subL: [4.9, 11.0], subR: [7.3, 12.6], part: [[2.2, 9.4, 5.6, 8.5]] },
-  { y: 44.5, bulge: 0.65, tilt: 0.25, c: -2.7, fl: -6.7, fr: 5.8, subL: [3.8, 9.2, 13.6], subR: [5.8, 11.6], part: [] },
-  { y: 61.5, bulge: 0.5, tilt: -0.3, c: 0.4, fl: -5.9, fr: 6.4, subL: [5.6, 12.1], subR: [3.9, 8.8, 13.9], part: [[-5.4, 8.2, -1.9, 9.2]] },
+  { y: 10.2, bulge: 0.55, tilt: 0.35, c: -1.9, fl: -6.4, fr: 6.1, subL: [6.2, 11.9], subR: [4.4, 10.1, 14.2] },
+  { y: 27.0, bulge: 0.45, tilt: -0.4, c: 1.5, fl: -6.0, fr: 6.6, subL: [4.9, 11.0], subR: [7.3, 12.6] },
+  { y: 44.5, bulge: 0.65, tilt: 0.25, c: -2.7, fl: -6.7, fr: 5.8, subL: [3.8, 9.2, 13.6], subR: [5.8, 11.6] },
+  { y: 61.5, bulge: 0.5, tilt: -0.3, c: 0.4, fl: -5.9, fr: 6.4, subL: [5.6, 12.1], subR: [3.9, 8.8, 13.9] },
 ];
 
 /** Perfil de un surco: hondo (mm) y ancho del hombro (mm) de cada clase. Los
  *  hombros, estrechos: la escama es una tablilla plana que se redondea solo en
- *  su último medio milímetro (p16); con hombros anchos parecía un cojín. El
- *  surco a medias (medio) es solo una arruga suave, sin tinta. */
+ *  su último medio milímetro (p16); con hombros anchos parecía un cojín. */
 const SURCO = {
   trans: { D: 0.3, W: 0.6 },
   largo: { D: 0.27, W: 0.55 },
   flanco: { D: 0.24, W: 0.5 },
   corte: { D: 0.2, W: 0.42 },
-  medio: { D: 0.05, W: 0.4 },
 } as const;
 /** Radio del fondo del surco y suavizado de las esquinas de la escama (mm). */
 const FONDO = 0.07;
 const ESQUINA = 0.7;
+/** Mínimo suave (esquina redondeada de radio ≈ k/4 donde se cruzan dos surcos). */
+const smin = (a: number, b: number, k: number) => {
+  const h = Math.max(k - Math.abs(a - b), 0) / k;
+  return Math.min(a, b) - (h * h * k) / 4;
+};
 
 /** Grabado cocodrilo como un juego PBR (PLAN-REALISMO-V3 §2.5 y la revisión del
  *  dueño: "parecen de goma"): cada escama es una tablilla casi plana con su
- *  lomo liso y satinado (rugosidad ≈ .3, cada una con su brillo y una
- *  micro-arruga que lo rompe), hombros redondos que caen a un surco hondo y
- *  áspero (≈ .8) algo más oscuro (≈ .82 del tono: sin "tinta"), un 3 % de tono
+ *  lomo liso y semimate (rugosidad ≈ .53, cada una con su brillo y una
+ *  micro-arruga suave), hombros redondos que caen a un surco hondo y
+ *  áspero (≈ .85) algo más oscuro (≈ .82 del tono: sin "tinta"), un 3 % de tono
  *  propio por escama, poro fino y grano. u = de canto a canto (0…1, 20 mm nominales), v = a lo
  *  largo (69 mm). `W` = 512 (2048 de largo) en escritorio, 256 en táctil. */
 export function crocoMaps(maxAniso: number, W = 512): CrocoMaps {
@@ -677,12 +680,28 @@ export function crocoMaps(maxAniso: number, W = 512): CrocoMaps {
   const r = rng(11);
   const K = CROCO_ROWS.length;
 
+  // (El orden de las llamadas a r() es el de siempre: el dibujo no cambia.)
+  const nY = CROCO_ROWS.map(() => wave1(r, 13));
+  // — Por fila de píxeles: dónde caen los surcos largos (ondulan un poco) ——
+  const wC = CROCO_ROWS.map(() => wave1(r, 7));
+  const wL = CROCO_ROWS.map(() => wave1(r, 9));
+  const wR = CROCO_ROWS.map(() => wave1(r, 9));
+  const surcoC = (k: number, yn: number) => CROCO_ROWS[k].c + 0.35 * wC[k](yn) + 0.1 * wC[(k + 1) % K](yn * 3);
+  const surcoL = (k: number, yn: number) => CROCO_ROWS[k].fl + 0.3 * wL[k](yn);
+  const surcoR = (k: number, yn: number) => CROCO_ROWS[k].fr + 0.3 * wR[k](yn);
   // — Por columna: dónde cae cada pliegue transversal ——————————————————————
-  // (Plano: yc[px · K + k].)
+  // (Plano: yc[px · K + k].) La panza de cada tramo cambia de pendiente
+  // donde cae el surco de la fila A LA ALTURA DEL PLIEGUE (no en su sitio
+  // nominal): con el nominal, el codo quedaba hasta 0.3 mm al lado del surco y
+  // el pliegue hacía un escalón en S al cruzarlo (revisión de realismo).
   const yc = new Float32Array(W * K);
   for (let k = 0; k < K; k++) {
     const row = CROCO_ROWS[k];
-    const n = wave1(r, 13);
+    const n = nY[k];
+    const yn = row.y / T;
+    const cfl = surcoL(k, yn);
+    const cc = surcoC(k, yn);
+    const cfr = surcoR(k, yn);
     for (let px = 0; px < W; px++) {
       const x = (px + 0.5) / kx - WMM / 2;
       // Panza en cada escama grande (entre flanco y surco largo) y algo menos
@@ -690,10 +709,10 @@ export function crocoMaps(maxAniso: number, W = 512): CrocoMaps {
       let lo: number;
       let hi: number;
       let b = row.bulge;
-      if (x < row.fl) [lo, hi, b] = [-WMM / 2 - 1, row.fl, b * 0.35];
-      else if (x < row.c) [lo, hi] = [row.fl, row.c];
-      else if (x < row.fr) [lo, hi] = [row.c, row.fr];
-      else [lo, hi, b] = [row.fr, WMM / 2 + 1, b * 0.35];
+      if (x < cfl) [lo, hi, b] = [-WMM / 2 - 1, cfl, b * 0.35];
+      else if (x < cc) [lo, hi] = [cfl, cc];
+      else if (x < cfr) [lo, hi] = [cc, cfr];
+      else [lo, hi, b] = [cfr, WMM / 2 + 1, b * 0.35];
       const q = (2 * (x - lo)) / (hi - lo) - 1;
       // El desplazamiento fijo (0.5 · panza de la fila) es el mismo en todos
       // los tramos: con el de cada tramo, el pliegue saltaba 0.2 mm en el
@@ -701,18 +720,6 @@ export function crocoMaps(maxAniso: number, W = 512): CrocoMaps {
       yc[px * K + k] = row.y + (row.tilt * x) / 10 - b * (1 - q * q) + 0.5 * row.bulge + 0.22 * n(px / W);
     }
   }
-  // Los surcos a medias, planos: [u0, y0, ex, ey, 1/|e|², u medio, media luz²].
-  const parts = CROCO_ROWS.map((row) =>
-    row.part.map(([u0, y0, u1, y1]) => {
-      const ex = u1 - u0;
-      const ey = y1 - y0;
-      return [u0, y0, ex, ey, 1 / (ex * ex + ey * ey), (u0 + u1) / 2, (ey * ey + ex * ex) / 4 + 4] as const;
-    }),
-  );
-  // — Por fila de píxeles: dónde caen los surcos largos (ondulan un poco) ——
-  const wC = CROCO_ROWS.map(() => wave1(r, 7));
-  const wL = CROCO_ROWS.map(() => wave1(r, 9));
-  const wR = CROCO_ROWS.map(() => wave1(r, 9));
   // Lo propio de cada escama (fila × columna × corte): tono, brillo, cojín.
   const NC = K * 4 * 4;
   const cTone = new Float32Array(NC);
@@ -781,10 +788,9 @@ export function crocoMaps(maxAniso: number, W = 512): CrocoMaps {
     nK2.row(py);
     nW.row(py);
     for (let k = 0; k < K; k++) {
-      const row = CROCO_ROWS[k];
-      xl[k] = row.c + 0.35 * wC[k](yn) + 0.1 * wC[(k + 1) % K](yn * 3);
-      xfl[k] = row.fl + 0.3 * wL[k](yn);
-      xfr[k] = row.fr + 0.3 * wR[k](yn);
+      xl[k] = surcoC(k, yn);
+      xfl[k] = surcoL(k, yn);
+      xfr[k] = surcoR(k, yn);
     }
     for (let px = 0; px < W; px++) {
       const x = (px + 0.5) / kx - WMM / 2;
@@ -829,64 +835,39 @@ export function crocoMaps(maxAniso: number, W = 512): CrocoMaps {
           if (yRel > yy) sub = j + 1;
         }
       } else cIdx = x < xl[rowK] ? 1 : 2;
-      // Surco a medias dentro de una escama grande (se apaga en las puntas):
-      // solo marca a menos de su hombro, así que se suma aparte.
-      let dP = 1e9;
-      const pk = parts[rowK];
-      for (let j = 0; j < pk.length; j++) {
-        const q = pk[j];
-        const qx = x - q[0];
-        const qy = yRel - q[1];
-        // Fuera de su círculo (medio largo + 2 mm): no llega.
-        const mx = x - q[5];
-        if (mx * mx + (qy - q[3] / 2) * (qy - q[3] / 2) > q[6]) continue;
-        const tt = sat((qx * q[2] + qy * q[3]) * q[4]);
-        const fade = sstep(0, 0.3, tt) * sstep(1, 0.7, tt);
-        const ox = qx - tt * q[2];
-        const oy = qy - tt * q[3];
-        const dd = Math.sqrt(ox * ox + oy * oy) + 2 * (1 - fade);
-        if (dd < dP) dP = dd;
-      }
-      // La distancia al borde de la escama (esquinas redondeadas) y el surco
-      // que manda (hondo y hombro mezclados por cercanía: sin costuras).
-      let dLong = dC;
-      let cls: { D: number; W: number } = SURCO.largo;
-      if (dF < dLong) {
-        dLong = dF;
-        cls = SURCO.flanco;
-      }
-      if (dS < dLong) {
-        dLong = dS;
-        cls = SURCO.corte;
-      }
-      const hh = Math.max(ESQUINA - Math.abs(dT - dLong), 0) / ESQUINA;
-      let d = Math.min(dT, dLong) - (hh * hh * ESQUINA) / 4;
+      // La distancia al borde de la escama (esquinas redondeadas también donde
+      // un corte llega al surco del flanco) y el perfil del surco, mezclado
+      // por cercanía entre TODAS las clases: con "el surco más cercano manda",
+      // el hondo y el hombro saltaban en la bisectriz de cada cruce y salía un
+      // pico triangular (revisión de realismo, junto al pespunte).
+      const dLong = smin(dC, smin(dF, dS, ESQUINA), ESQUINA);
+      let d = smin(dT, dLong, ESQUINA);
       if (d < 0) d = 0;
       const wT = 1 / (dT * dT + 0.04);
-      const wLg = 1 / (dLong * dLong + 0.04);
+      const wCc = 1 / (dC * dC + 0.04);
+      const wF = 1 / (dF * dF + 0.04);
+      const wS = 1 / (dS * dS + 0.04);
+      const wSum = wT + wCc + wF + wS;
       const vw = 1 + 0.2 * nW.at(px);
-      const D = ((SURCO.trans.D * wT + cls.D * wLg) / (wT + wLg)) * (0.9 + 0.1 * vw);
-      const Wsh = ((SURCO.trans.W * wT + cls.W * wLg) / (wT + wLg)) * vw;
+      const D = ((SURCO.trans.D * wT + SURCO.largo.D * wCc + SURCO.flanco.D * wF + SURCO.corte.D * wS) / wSum) * (0.9 + 0.1 * vw);
+      const Wsh = ((SURCO.trans.W * wT + SURCO.largo.W * wCc + SURCO.flanco.W * wF + SURCO.corte.W * wS) / wSum) * vw;
       // Perfil: fondo redondo, pared empinada y hombro que se redondea.
       const li = d * LUT_K;
       const di = li < LUT_N - 1 ? li | 0 : LUT_N - 1;
       const dd = li < LUT_N - 1 ? prof[di] : d - FONDO;
       const s = dd < Wsh ? dd / Wsh : 1;
-      let g = D * (1 - s) * (1 - s) * Math.sqrt(1 - s);
-      // El surco a medias: una arruga suave en la tablilla (solo relieve).
-      if (dP < SURCO.medio.W) {
-        const sp = 1 - dP / SURCO.medio.W;
-        g += SURCO.medio.D * sp * sp * (3 - 2 * sp);
-      }
+      const g = D * (1 - s) * (1 - s) * Math.sqrt(1 - s);
       const cell = rowK * 16 + cIdx * 4 + (sub > 3 ? 3 : sub);
       const top = fTop[di];
       const g1 = nG1.at(px);
-      // Micro-arruga: crestas (1 − |ruido|)², solo en el lomo.
+      // Micro-arruga: crestas (1 − |ruido|)², solo en el lomo. A la mitad de
+      // la de antes: con más, partía el reflejo del estudio en garabatos
+      // brillantes (vinilo mojado, revisión de realismo).
       const k1 = 1 - Math.abs(nK1.at(px));
       const k2 = 1 - Math.abs(nK2.at(px));
       const kr = 0.65 * k1 * k1 + 0.35 * k2 * k2;
       const i = py * W + px;
-      hgt[i] = -g + cDome[cell] * fDome[di] + top * (0.022 * nU.at(px) + 0.0038 * k1 * k1 + 0.0018 * k2 * k2) + 0.002 * g1;
+      hgt[i] = -g + cDome[cell] * fDome[di] + top * (0.022 * nU.at(px) + 0.0019 * k1 * k1 + 0.0009 * k2 * k2) + 0.002 * g1;
       dist[i] = d;
       // Albedo: el lomo con su tono (± 3 %), el hombro algo bruñido, el surco
       // oscuro (nunca negro: es piel teñida).
@@ -896,9 +877,11 @@ export function crocoMaps(maxAniso: number, W = 512): CrocoMaps {
       col[o] = col[o + 1] = col[o + 2] = ab;
       col[o + 3] = 255;
       sumLin += lin[ab];
-      // Rugosidad: lomo ≈ .3 ± .04 (algo más áspero entre arrugas), surco ≈ .78.
+      // Rugosidad: lomo ≈ .53 ± .04 (algo más áspero entre arrugas), surco ≈
+      // .85: becerro grabado SEMIMATE (fotos 5, 9 y 10). Con el lomo a .3 la
+      // cara era vinilo mojado con las luces del estudio dibujadas encima.
       orm[o] = (fAo[di] + 0.5) | 0;
-      const rg = 0.78 + (0.27 + cRough[cell] + 0.1 * (1 - kr) - 0.78) * fRough[di];
+      const rg = 0.85 + (0.5 + cRough[cell] + 0.06 * (1 - kr) - 0.85) * fRough[di];
       orm[o + 1] = (255 * rg + 0.5) | 0;
       orm[o + 3] = 255;
     }
@@ -1048,17 +1031,34 @@ export function lisaMaps(maxAniso: number, N = 512): LisaMaps {
 }
 
 // ===========================================================================
-// Caucho: micro-grano (normal, 512², se repite cada 6 mm)
+// Caucho: el acabado del molde (normal + rugosidad, 512², cada 2 mm)
 // ===========================================================================
-/** Grano fino del caucho vulcanizado (§4.9 #18): ruido de valor suavizado →
- *  normales (Sobel). UV en mm de la correa (u de canto a canto 0…1: la
- *  repetición se ajusta en el material). */
-export function rubberGrain(maxAniso: number): THREE.CanvasTexture {
+/** Lado de la baldosa del acabado del caucho (mm). Las bandas llevan UV en
+ *  mm/6, así que la textura se repite × 6/2 (grano de molde satinado; con 4
+ *  mm se leía como piel de naranja). */
+export const RUBBER_TILE_MM = 2;
+
+export interface RubberMaps {
+  /** Micro-relieve del molde (hoyitos de 0.01–0.05 mm, como un granallado
+   *  fino: de lejos no se ve, solo ablanda el brillo; de cerca, un grano). */
+  normal: THREE.CanvasTexture;
+  /** Rugosidad (canal G, multiplica la del material): 0.62–1.0, con un
+   *  moteado apenas visible de 0.7 mm y lo hondo de cada hoyito más mate. */
+  rough: THREE.CanvasTexture;
+  dispose(): void;
+}
+
+/** FKM moldeado (PLAN-REALISMO-V3 §2.1): satinado, con un micro-grano mate que
+ *  rompe el brillo de cerca y de lejos lo deja en un reflejo ancho y suave.
+ *  Ruido de valor periódico (octavas de 0.05, 0.025 y 0.0125 mm) → normales
+ *  (Sobel) y rugosidad. Unos 30 ms en escritorio (una vez por escena). */
+export function rubberMaps(maxAniso: number): RubberMaps {
   const N = 512;
   const r = rng(77);
   const h = new Float32Array(N * N);
-  // Tres octavas de ruido de valor periódico.
-  const oct = (cells: number, amp: number) => {
+  const mot = new Float32Array(N * N);
+  // Ruido de valor periódico de `cells` celdas por lado, sumado a `out`.
+  const oct = (out: Float32Array, cells: number, amp: number) => {
     const g = new Float32Array(cells * cells);
     for (let i = 0; i < g.length; i++) g[i] = r();
     for (let y = 0; y < N; y++) {
@@ -1066,27 +1066,33 @@ export function rubberGrain(maxAniso: number): THREE.CanvasTexture {
       const y0 = Math.floor(fy);
       const ty = fy - y0;
       const sy = ty * ty * (3 - 2 * ty);
+      const r0 = (y0 % cells) * cells;
+      const r1 = ((y0 + 1) % cells) * cells;
       for (let x = 0; x < N; x++) {
         const fx = (x / N) * cells;
         const x0 = Math.floor(fx);
         const tx = fx - x0;
         const sx = tx * tx * (3 - 2 * tx);
-        const a = g[(y0 % cells) * cells + (x0 % cells)];
-        const b = g[(y0 % cells) * cells + ((x0 + 1) % cells)];
-        const c = g[((y0 + 1) % cells) * cells + (x0 % cells)];
-        const d = g[((y0 + 1) % cells) * cells + ((x0 + 1) % cells)];
-        h[y * N + x] += amp * ((a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy);
+        const c0 = x0 % cells;
+        const c1 = (x0 + 1) % cells;
+        const top = g[r0 + c0] + (g[r0 + c1] - g[r0 + c0]) * sx;
+        const bot = g[r1 + c0] + (g[r1 + c1] - g[r1 + c0]) * sx;
+        out[y * N + x] += amp * (top + (bot - top) * sy);
       }
     }
   };
-  oct(64, 0.5);
-  oct(128, 0.3);
-  oct(256, 0.2);
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = N;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Canvas 2D no disponible");
-  const img = ctx.createImageData(N, N);
+  oct(h, 80, 0.5);
+  oct(h, 160, 0.3);
+  oct(h, 320, 0.2);
+  oct(mot, 6, 1);
+  const nCanvas = document.createElement("canvas");
+  const rCanvas = document.createElement("canvas");
+  nCanvas.width = nCanvas.height = rCanvas.width = rCanvas.height = N;
+  const nc = nCanvas.getContext("2d");
+  const rc = rCanvas.getContext("2d");
+  if (!nc || !rc) throw new Error("Canvas 2D no disponible");
+  const ni = nc.createImageData(N, N);
+  const ri = rc.createImageData(N, N);
   const at = (x: number, y: number) => h[((y + N) % N) * N + ((x + N) % N)];
   for (let y = 0; y < N; y++) {
     for (let x = 0; x < N; x++) {
@@ -1094,16 +1100,36 @@ export function rubberGrain(maxAniso: number): THREE.CanvasTexture {
       const dy = (at(x, y + 1) - at(x, y - 1)) * 3;
       const l = Math.hypot(dx, dy, 1);
       const i = (y * N + x) * 4;
-      img.data[i] = Math.round((-dx / l) * 127.5 + 127.5);
-      img.data[i + 1] = Math.round((dy / l) * 127.5 + 127.5);
-      img.data[i + 2] = Math.round((1 / l) * 127.5 + 127.5);
-      img.data[i + 3] = 255;
+      ni.data[i] = Math.round((-dx / l) * 127.5 + 127.5);
+      ni.data[i + 1] = Math.round((dy / l) * 127.5 + 127.5);
+      ni.data[i + 2] = Math.round((1 / l) * 127.5 + 127.5);
+      ni.data[i + 3] = 255;
+      // Lo hondo (h bajo) algo más mate; el moteado, muy suave.
+      const k = 0.86 + 0.025 * (2 * mot[y * N + x] - 1) - 0.14 * (h[y * N + x] - 0.5);
+      const g = Math.round(255 * Math.max(0.62, Math.min(1, k)));
+      ri.data[i] = ri.data[i + 1] = ri.data[i + 2] = g;
+      ri.data[i + 3] = 255;
     }
   }
-  ctx.putImageData(img, 0, 0);
-  const t = canvasTexture(canvas, false, maxAniso);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  return t;
+  nc.putImageData(ni, 0, 0);
+  rc.putImageData(ri, 0, 0);
+  const rep = 6 / RUBBER_TILE_MM;
+  const make = (c: HTMLCanvasElement) => {
+    const t = canvasTexture(c, false, maxAniso);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(rep, rep);
+    return t;
+  };
+  const normal = make(nCanvas);
+  const rough = make(rCanvas);
+  return {
+    normal,
+    rough,
+    dispose: () => {
+      normal.dispose();
+      rough.dispose();
+    },
+  };
 }
 
 // ===========================================================================

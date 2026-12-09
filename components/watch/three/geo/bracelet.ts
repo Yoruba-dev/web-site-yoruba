@@ -260,8 +260,11 @@ export function braceletGeometries(): Bracelet {
 /** Media barra del cierre plegable (mm). */
 export const BAR_HALF = 4.5;
 
-/** El alma oscura (sigue la curva por dentro de las placas) y los orificios
- *  Ø0.7 de los pasadores en los dos cantos, junto a cada junta. */
+/** El alma (sigue la curva por dentro de las placas; grupo 0, metal en
+ *  sombra) y los orificios Ø0.7 de los pasadores en los dos cantos, junto a
+ *  cada junta (grupo 1, oscuros). Llega a 0.25 mm de cada canto: con 0.8 cada
+ *  junta abierta enseñaba una ranura negra que no llegaba al borde (hallazgo
+ *  realismo 13a). */
 function coreGeometry(end: number, s: readonly number[], wOf: (k: number) => number): THREE.BufferGeometry {
   const pos: number[] = [];
   const idx: number[] = [];
@@ -269,7 +272,7 @@ function coreGeometry(end: number, s: readonly number[], wOf: (k: number) => num
   const N = Math.ceil((S - 1) / 1.0);
   for (let i = 0; i <= N; i++) {
     const q = 1 + ((S - 1) * i) / N;
-    const w = braceletWidth(q) - 1.6;
+    const w = braceletWidth(q) - 0.5;
     pos.push(-w / 2, q, -0.85, w / 2, q, -0.85, w / 2, q, 0.5, -w / 2, q, 0.5);
     if (i > 0) {
       const a = (i - 1) * 4;
@@ -286,6 +289,7 @@ function coreGeometry(end: number, s: readonly number[], wOf: (k: number) => num
   idx.push(o(N), o(N) + 2, o(N) + 1, o(N), o(N) + 3, o(N) + 2);
   const flat: number[] = [];
   for (const i of idx) flat.push(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]);
+  const nBody = idx.length;
   // Orificios: un disco un pelo fuera del canto, a 1.35 de cada junta.
   const K = 10;
   for (let k = 1; k < s.length; k++) {
@@ -304,5 +308,7 @@ function coreGeometry(end: number, s: readonly number[], wOf: (k: number) => num
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(flat, 3));
   g.computeVertexNormals();
+  g.addGroup(0, nBody, 0);
+  g.addGroup(nBody, flat.length / 3 - nBody, 1);
   return toStrapSpace(g);
 }

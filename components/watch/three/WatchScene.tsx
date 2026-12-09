@@ -358,8 +358,11 @@ function Content(p: WatchSceneProps & { coarse: boolean; reduced: boolean; onAct
     const now = performance.now();
     const a = asm.tick(now);
     const b = pose.tick(now);
-    // La sombra se va en el primer 40 % de la apertura y vuelve al cerrar.
-    shadow.current?.setFade(1 - Math.min(1, pose.t / 0.4));
+    // La sombra se va en el primer 40 % de la apertura y vuelve al cerrar; y
+    // al girar por DEBAJO del reloj se apaga antes de que la cámara cruce el
+    // suelo (de canto era una raya oscura; desde abajo no hay suelo que ver).
+    const el = (camera.position.y - FLOOR_Y) / Math.max(1, camera.position.distanceTo(_shadowC));
+    shadow.current?.setFade((1 - Math.min(1, pose.t / 0.4)) * THREE.MathUtils.smoothstep(el, 0.03, 0.22));
     if (a || b) invalidate();
   });
 
@@ -660,3 +663,6 @@ function Content(p: WatchSceneProps & { coarse: boolean; reduced: boolean; onAct
     </AssemblyProvider>
   );
 }
+
+/** Centro de la sombra de contacto (ContactShadow y={FLOOR_Y} z={-27}). */
+const _shadowC = new THREE.Vector3(0, FLOOR_Y, -27);

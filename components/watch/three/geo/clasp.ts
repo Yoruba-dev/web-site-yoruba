@@ -17,10 +17,10 @@
 // Las hojas van en el espacio de la correa (se doblan con la pose).
 // ---------------------------------------------------------------------------
 import * as THREE from "three";
-import { DS, L_BOTTOM, SAMPLES, frameMatrix, integratePose, newFrames, toStrapSpace, trackTables, type Frames } from "../pose";
+import { DS, L_BOTTOM, SAMPLES, SLIDE, frameMatrix, integratePose, newFrames, toStrapSpace, trackTables, type Frames } from "../pose";
 import { BAR_HALF, braceletWidth } from "./bracelet";
 import { finishSolid, gridSolid, joinSolids, rodX } from "./solids";
-import { STRAP_HOLES, STRAP_LEN, strapThick, strapTop, strapWidth, type StrapKind } from "./strap";
+import { BAR_BACK, STRAP_HOLES, STRAP_LEN, strapThick, strapTop, strapWidth, type StrapKind } from "./strap";
 
 export type BandKind = Exclude<StrapKind, "brazalete">;
 
@@ -108,7 +108,9 @@ export const BUCKLE = {
   hHead: 2.6,
   hFoot: 1.6,
   facet: [1.2, 0.7],
-  bar: 1.5,
+  /** La barra (muelle) dentro del extremo redondeado: Ø1.3 cabe en el pie
+   *  (1.6 de alto) con margen; con 1.5 asomaba por los dos brazos. */
+  bar: 1.3,
   tongue: [2.0, 1.5],
   over: 2.4,
 } as const;
@@ -120,13 +122,55 @@ export interface Buckle {
   pivot: THREE.Vector3;
 }
 
+// — Cómo se abre la hebilla (lo usan WatchModel y check-watch-data) ———————————
+/** Lo que gira la hebilla hacia fuera sobre su barra: del todo ANTES de que la
+ *  cola se mueva (pose.ts SLIDE), y cómo vuelve. */
+export const buckleSwing = (t: number): number =>
+  THREE.MathUtils.degToRad(62) * THREE.MathUtils.smoothstep(t, 0, SLIDE.t0) * (1 - 0.85 * THREE.MathUtils.smoothstep(t, 0.7, 1));
+/** La púa CAE hacia dentro (hacia la muñeca) por la abertura del marco y se
+ *  queda colgando. Está enhebrada en el agujero: por debajo de la cola desde
+ *  la barra y por encima de ella hasta la cabeza. Si se levantara con la
+ *  hebilla, su vástago atravesaría la cola sobre la barra mientras esta se
+ *  desliza (medido: hasta 1.6 mm, t 0.03–0.36). Al caer, el gancho sale del
+ *  agujero hacia abajo, por su eje, y el resto queda fuera del camino de la
+ *  cola. Las piezas están trabadas (punta sobre la cabeza, cabeza sobre la
+ *  cola, cola sobre el vástago): ningún giro rígido las separa sin cruzarse;
+ *  así el cruce (la punta por la cabeza, el tramo de encima por la cola) dura
+ *  unos 20 ms, un fotograma, en vez de 250 ms con la púa clavada en la cola. */
+export const TONGUE_DROP = THREE.MathUtils.degToRad(50);
+/** Fin de la caída de la púa (t de la apertura). */
+export const TONGUE_T = 0.35 * SLIDE.t0;
+export const tongueSwing = (t: number): number => -TONGUE_DROP * THREE.MathUtils.smoothstep(t, 0, TONGUE_T);
+const _sw = [new THREE.Matrix4(), new THREE.Matrix4(), new THREE.Matrix4()];
+/** Arco de la barra en la correa de las 12 (dentro de su extremo redondeado). */
+const S_BAR = STRAP_LEN.hebilla12 - BAR_BACK;
+let barK: THREE.Matrix4 | null = null;
+/** La hebilla se construye en el marco de L_BOTTOM (correa cerrada) pero va
+ *  PRENDIDA a la barra: de su marco en S_BAR al de L_BOTTOM, con la correa
+ *  cerrada. (Colocada en L_BOTTOM, con la correa abierta la barra se salía
+ *  del extremo: en la piel, más fina, asomaba entera por el forro.) */
+function barOffset(): THREE.Matrix4 {
+  const { base } = framesClosed();
+  return (barK ??= frameMatrix(base, S_BAR).invert().multiply(frameMatrix(base, L_BOTTOM)));
+}
+/** Marco de la hebilla o de la púa: el de la barra en la pista de las 12,
+ *  girado `a` sobre su eje (`pivot`, en el marco de L_BOTTOM). */
+export function swungMatrix(fr: Frames, pivot: THREE.Vector3, a: number, out: THREE.Matrix4): THREE.Matrix4 {
+  frameMatrix(fr, S_BAR, 0, out).multiply(barOffset());
+  if (a === 0) return out;
+  const [t0, r, t1] = _sw;
+  t0.makeTranslation(pivot.x, pivot.y, pivot.z).multiply(r.makeRotationX(a)).multiply(t1.makeTranslation(-pivot.x, -pivot.y, -pivot.z));
+  return out.multiply(t0);
+}
+
 export function buckleGeometries(kind: BandKind): Buckle {
   const cola = colaSurface(kind);
   const strapW = strapWidth(kind, L_BOTTOM);
   const W = (strapW + BUCKLE.shoulders) / 2;
   const F = (strapW + BUCKLE.feet) / 2;
-  // La barra, dentro del pliegue con que acaba la correa de las 12.
-  const yBar = STRAP_LEN.hebilla12 - L_BOTTOM - 0.95;
+  // La barra, dentro del extremo redondeado de la correa de las 12 (asoma
+  // solo en la ranura de la púa).
+  const yBar = STRAP_LEN.hebilla12 - L_BOTTOM - BAR_BACK;
   const yF = yBar - 1.2;
   const yA = yF + BUCKLE.length;
   const yS = yA - BUCKLE.apex;
@@ -145,13 +189,16 @@ export function buckleGeometries(kind: BandKind): Buckle {
   const m1 = Math.max((z1 - z0) / (yA - yi - 0.9), -0.16);
   const zl = (y: number) => z0 + m1 * (y - yi - 0.9);
   const zFoot = zBar - BUCKLE.hFoot / 2;
+  // El pie, plano alrededor de la barra (la abraza entera: antes subía con
+  // pendiente 0.42 desde el eje y la barra le asomaba arriba y abajo).
+  const yB1 = yBar + 0.85;
   const zBot = (y: number) => {
     if (y >= yi) return zl(y);
-    // Hermite de la barra (subiendo) al arranque de la recta.
-    const d = yi - yBar;
-    const t = (y - yBar) / d;
-    if (t < 0) return zFoot + 0.42 * (y - yBar);
-    const m0 = 0.42 * d;
+    // Hermite del pie (plano) al arranque de la recta.
+    const d = yi - yB1;
+    const t = (y - yB1) / d;
+    if (t < 0) return zFoot;
+    const m0 = 0.12 * d;
     const mE = m1 * d;
     const t2 = t * t;
     const t3 = t2 * t;
@@ -192,8 +239,10 @@ export function buckleGeometries(kind: BandKind): Buckle {
   const oB = roofAt(W - 0.55);
   const iA: [number, number] = [xi, yi - 0.9];
   const iB = arch(xi - 1.0);
-  for (let k = 1; k <= 5; k++) {
-    const t = k / 5;
+  // (16 estaciones: con 10 un cuadro del hombro quedaba torcido y salía como
+  // una rendija oscura en la cabeza; con 5 se veían los tramos.)
+  for (let k = 1; k <= 16; k++) {
+    const t = k / 16;
     st.push({
       o: bez(oA, [W, yS], oB, t),
       i: bez(iA, [xi, iB[1] - 0.15], iB, t),
@@ -203,27 +252,71 @@ export function buckleGeometries(kind: BandKind): Buckle {
     });
   }
   // Agua del tejado, hasta el vértice.
-  for (let k = 1; k <= 8; k++) {
-    const t = k / 8;
+  for (let k = 1; k <= 16; k++) {
+    const t = k / 16;
     const x = (W - 0.55) * (1 - t);
-    st.push({ o: k === 8 ? [0, yA - 0.1] : roofAt(x), i: arch((xi - 1.0) * (1 - t)), ...roofFacet });
+    st.push({ o: k === 16 ? [0, yA - 0.1] : roofAt(x), i: arch((xi - 1.0) * (1 - t)), ...roofFacet });
   }
 
-  // — Sección (de dentro abajo, en redondo) ————————————————————————————————
+  // — Sección (de dentro abajo, en redondo): en (d, h) = (de dentro a fuera,
+  //   desde el fondo), con las aristas en FILETE (r 0.15–0.2, 3 tramos) y la
+  //   cara de arriba con 0.12 de corona y la de fuera algo abombada: con
+  //   caras planas y aristas vivas el metal pulido reflejaba un gris liso, como
+  //   plástico (revisión de realismo, foto 7: brillos y sombras que corren).
+  const CORONA = 0.12;
+  const fillet = (poly: [number, number][], rad: readonly number[], seg = 3): [number, number][] => {
+    const out: [number, number][] = [];
+    const n = poly.length;
+    for (let k = 0; k < n; k++) {
+      const P = poly[k];
+      const A = poly[(k - 1 + n) % n];
+      const B = poly[(k + 1) % n];
+      const la = Math.hypot(A[0] - P[0], A[1] - P[1]);
+      const lb = Math.hypot(B[0] - P[0], B[1] - P[1]);
+      if (rad[k] <= 0) {
+        out.push(P);
+        continue;
+      }
+      const ua = [(A[0] - P[0]) / la, (A[1] - P[1]) / la];
+      const ub = [(B[0] - P[0]) / lb, (B[1] - P[1]) / lb];
+      const ang = Math.acos(clamp(ua[0] * ub[0] + ua[1] * ub[1], -1, 1));
+      const t = Math.min(rad[k] / Math.tan(ang / 2), 0.45 * la, 0.45 * lb);
+      const p0 = [P[0] + ua[0] * t, P[1] + ua[1] * t];
+      const p1 = [P[0] + ub[0] * t, P[1] + ub[1] * t];
+      for (let i = 0; i <= seg; i++) {
+        const q = i / seg;
+        out.push([
+          (1 - q) ** 2 * p0[0] + 2 * q * (1 - q) * P[0] + q * q * p1[0],
+          (1 - q) ** 2 * p0[1] + 2 * q * (1 - q) * P[1] + q * q * p1[1],
+        ]);
+      }
+    }
+    return out;
+  };
   const section = (s: Sta, sx: 1 | -1): [number, number, number][] => {
     const dx = s.o[0] - s.i[0];
     const dy = s.o[1] - s.i[1];
     const w = Math.hypot(dx, dy);
-    const at = (d: number, up: number, down: boolean): [number, number, number] => {
+    const yMid = s.i[1] + dy / 2;
+    const T = tall(yMid);
+    const fw = Math.min(s.fw, w * 0.45);
+    const fh = Math.min(s.fh, T * 0.5);
+    const bi = Math.min(s.bi, w * 0.3);
+    // Contorno antihorario: fondo, canto de fuera (abombado), faceta, cara de
+    // arriba (con corona), bisel de dentro y pared de dentro.
+    const poly: [number, number][] = [[0, 0], [w, 0]];
+    for (const q of [1 / 3, 2 / 3]) poly.push([w + 0.05 * Math.sin(Math.PI * q), (T - fh) * q]);
+    poly.push([w, T - fh], [w - fw, T]);
+    const topL = w - fw - bi;
+    for (const q of [0.25, 0.5, 0.75]) poly.push([w - fw - topL * q, T + CORONA * 4 * q * (1 - q)]);
+    poly.push([bi, T], [0, T - bi]);
+    const R = [0.15, 0.2, 0, 0, 0.18, 0.15, 0, 0, 0, 0.15, 0.12];
+    return fillet(poly, R).map(([d, h]) => {
       const k = d / w;
       const x = s.i[0] + dx * k;
       const y = s.i[1] + dy * k;
-      return [sx * x, y, zBot(y) + (down ? up : tall(y) - up)];
-    };
-    const bb = Math.min(0.3, w * 0.25);
-    const fw = Math.min(s.fw, w * 0.45);
-    const bi = Math.min(s.bi, w * 0.3);
-    return [at(bb, 0, true), at(w - bb, 0, true), at(w, bb, true), at(w, s.fh, false), at(w - fw, 0, false), at(bi, 0, false), at(0, bi, false), at(0, bb, true)];
+      return [sx * x, y, zBot(y) + (h * tall(y)) / T];
+    });
   };
   const tris: number[] = [];
   for (const sx of [1, -1] as const) {
@@ -240,74 +333,123 @@ export function buckleGeometries(kind: BandKind): Buckle {
     // La tapa del pie.
     for (let k = 1; k + 1 < M; k++) tri(rings[0][0], rings[0][k + 1], rings[0][k]);
   }
+  // La barra acaba 0.4 mm dentro de cada pie (antes llegaba a 0.6 del canto
+  // de fuera y lo atravesaba).
+  const xBar = xi + 0.4;
   const bar = rodX(
     [
-      [-F + 0.6, 0],
-      [-F + 0.6, BUCKLE.bar / 2],
-      [F - 0.6, BUCKLE.bar / 2],
-      [F - 0.6, 0],
+      [-xBar, 0],
+      [-xBar, BUCKLE.bar / 2],
+      [xBar, BUCKLE.bar / 2],
+      [xBar, 0],
     ],
     yBar,
     zBar,
-    16,
+    20,
   );
-  const frame = joinSolids([finishSolid(tris), bar]);
+  // Normales lisas en los filetes (tramos de ≤ 30°); el vértice del tejado
+  // (35°) y el fondo quedan vivos.
+  const frame = joinSolids([finishSolid(tris, THREE.MathUtils.degToRad(32)), bar]);
 
-  // — La púa: sale por el agujero, sube con una joroba y descansa en la cabeza
-  //   (facetas planas, no un alambre) ——————————————————————————————————————
+  // — La púa: un PASADOR redondo que abraza la barra, pasa por la ranura de
+  //   la correa de las 12, entra por el agujero de la cola, sube con una
+  //   joroba suave y descansa en la cabeza, afinándose de Ø1.4 a Ø0.9 (foto 7:
+  //   un alambre pulido; antes, un bloque facetado) ——————————————————————————
   const yh = cola.yOf(holeNear(kind, cola, yBar + 5));
   const zs = cola.top(yh);
-  const [tw, th] = BUCKLE.tongue;
+  const th = BUCKLE.tongue[1];
   const yHead = archTop;
   const yTip = yHead + BUCKLE.over;
   const headTop = (y: number) => zBot(y) + tall(y);
   const lie = (y: number) => headTop(y) + 0.03;
-  const prof: [y: number, top: number, bot: number, w: number][] = [
-    [yh - 0.75, zs - 0.75, zs - 1.9, 0.8],
-    [yh + 0.15, zs + 0.5, zs - 1.1, 0.95],
-    [yh + 1.1, Math.max(zs + 1.15, lie(yHead) + th * 0.55), zs - 0.05, 1],
-    [yHead - 0.9, lie(yHead) + th * 0.95, lie(yHead) - 0.25, 1],
-    [yHead + 0.35, lie(yHead + 0.35) + th * 0.92, lie(yHead + 0.35), 0.98],
-    [yTip - 0.7, lie(yTip - 0.7) + th * 0.66, lie(yTip - 0.7), 0.94],
-    [yTip, lie(yTip) + 0.3, lie(yTip), 0.86],
+  // Radios (ancho, alto) a lo largo: Ø1.4 hasta el agujero, a Ø0.9 en la punta.
+  const R0 = 0.7;
+  const R1 = 0.45;
+  const FL = 0.78; // alto / ancho (algo aplastado, como el alambre de la foto 7)
+  const ctl: [number, number][] = [
+    [yBar, zBar],
+    [mix(yBar, yh - 0.6, 0.5), mix(zBar, zs - 1.75, 0.55)],
+    [yh - 0.6, zs - 1.75],
+    [yh + 0.1, zs - 0.45],
+    [yh + 1.1, Math.max(zs + 0.75, lie(yHead) + th * 0.45)],
+    [yHead - 0.9, lie(yHead - 0.9) + R0 * FL * 0.92],
+    [yHead + 0.35, lie(yHead + 0.35) + mix(R0, R1, 0.6) * FL],
+    [yTip - 0.35, lie(yTip - 0.35) + R1 * FL],
   ];
-  const rows = prof.filter((q, k) => k === 0 || q[0] - prof[k - 1][0] > 0.05);
-  const bevel = 0.28;
-  const hook = gridSolid(
-    {
-      xs: [-1, -0.6, 0.6, 1],
-      ys: rows.map((q) => q[0]),
-      at: (x, y, i, j) => {
-        const [, top, bot, w] = rows[j];
-        const hw = (tw / 2) * w;
-        const edge = i === 0 || i === 3;
-        return { x: edge ? Math.sign(x) * hw : Math.sign(x) * (hw - bevel), y, top: top - (edge ? bevel : 0), bot };
-      },
-    },
-    THREE.MathUtils.degToRad(6),
-  )[0];
-  // Por debajo de la cola: el ojo de la barra y el vástago hasta el agujero.
+  // Catmull-Rom (los extremos, repetidos) muestreada fina.
+  const cr = (p0: number[], p1: number[], p2: number[], p3: number[], t: number) =>
+    [0, 1].map((k) => 0.5 * (2 * p1[k] + (-p0[k] + p2[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t * t + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t * t * t)) as [number, number];
+  const line: [number, number][] = [];
+  for (let k = 0; k + 1 < ctl.length; k++) {
+    const p0 = ctl[Math.max(0, k - 1)];
+    const p3 = ctl[Math.min(ctl.length - 1, k + 2)];
+    for (let i = 0; i < 8; i++) line.push(cr(p0, ctl[k], ctl[k + 1], p3, i / 8));
+  }
+  line.push(ctl[ctl.length - 1]);
+  const acc = [0];
+  for (let k = 1; k < line.length; k++) acc.push(acc[k - 1] + Math.hypot(line[k][0] - line[k - 1][0], line[k][1] - line[k - 1][1]));
+  const iHole = line.findIndex((q) => q[0] >= yh);
+  const sHole = acc[iHole >= 0 ? iHole : 0];
+  const L = acc[acc.length - 1];
+  const radius = (a: number) => (a <= sHole ? R0 : mix(R0, R1, ease(sHole, L, a)));
+  const SIDES = 12;
+  const tube: number[] = [];
+  const rings: [number, number, number][][] = [];
+  const tanAt = (k: number) => {
+    const p = line[Math.max(0, k - 1)];
+    const q = line[Math.min(line.length - 1, k + 1)];
+    const l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+    return [(q[0] - p[0]) / l, (q[1] - p[1]) / l];
+  };
+  const ring = (c: [number, number], t: number[], r: number): [number, number, number][] => {
+    const out: [number, number, number][] = [];
+    // N = (−t_z, t_y) en (y, z): hacia arriba de la púa.
+    for (let j = 0; j < SIDES; j++) {
+      const a = (j / SIDES) * Math.PI * 2;
+      const u = r * Math.cos(a);
+      const n = r * FL * Math.sin(a);
+      out.push([u, c[0] - n * t[1], c[1] + n * t[0]]);
+    }
+    return out;
+  };
+  line.forEach((c, k) => rings.push(ring(c, tanAt(k), radius(acc[k]))));
+  // Punta en cúpula: anillos que se cierran avanzando.
+  {
+    const k = line.length - 1;
+    const t = tanAt(k);
+    for (let q = 1; q <= 3; q++) {
+      const a = (q / 3) * (Math.PI / 2) * 0.92;
+      const c: [number, number] = [line[k][0] + t[0] * R1 * Math.sin(a), line[k][1] + t[1] * R1 * Math.sin(a)];
+      rings.push(ring(c, t, R1 * Math.cos(a)));
+    }
+  }
+  const T3 = (a: number[], b: number[], c: number[]) => tube.push(...a, ...c, ...b);
+  for (let r = 0; r + 1 < rings.length; r++)
+    for (let j = 0; j < SIDES; j++) {
+      const j1 = (j + 1) % SIDES;
+      T3(rings[r][j], rings[r][j1], rings[r + 1][j1]);
+      T3(rings[r][j], rings[r + 1][j1], rings[r + 1][j]);
+    }
+  // Tapas: la de la punta y la del arranque (dentro del ojo).
+  const last = rings[rings.length - 1];
+  for (let j = 1; j + 1 < SIDES; j++) T3(last[0], last[j], last[j + 1]);
+  for (let j = 1; j + 1 < SIDES; j++) T3(rings[0][0], rings[0][j + 1], rings[0][j]);
+  const hook = finishSolid(tube, THREE.MathUtils.degToRad(40));
+  // El ojo que abraza la barra: un anillo redondo del ancho del pasador.
   const eye = rodX(
     [
-      [-tw / 2, 0],
-      [-tw / 2, 1.15],
-      [tw / 2, 1.15],
-      [tw / 2, 0],
+      [-R0, 0],
+      [-R0, 0.82],
+      [-R0 + 0.12, 0.95],
+      [R0 - 0.12, 0.95],
+      [R0, 0.82],
+      [R0, 0],
     ],
     yBar,
     zBar,
-    16,
+    20,
   );
-  const shankAt = (t: number) => ({ y: mix(yBar, yh - 0.1, t), z: mix(zBar, zs - 1.7, t) });
-  const shank = gridSolid({
-    xs: [-tw * 0.4, tw * 0.4],
-    ys: [0, 0.5, 1],
-    at: (x, t) => {
-      const q = shankAt(t);
-      return { x, y: q.y, top: q.z + 0.5, bot: q.z - 0.5 };
-    },
-  })[0];
-  return { frame, tongue: joinSolids([hook, eye, shank]), pivot: new THREE.Vector3(0, yBar, zBar) };
+  return { frame, tongue: joinSolids([hook, eye]), pivot: new THREE.Vector3(0, yBar, zBar) };
 }
 
 // ===========================================================================
@@ -332,7 +474,10 @@ export function deployantGeometries(kind: BandKind): Deployant {
   const outX = inX + BRIDGE.arm;
   const pw = BRIDGE.panel[0] / 2;
   // El pasador, justo tras el final de la correa de las 12.
-  const yR = STRAP_LEN.hebilla12 - L_BOTTOM + BRIDGE.rod + 0.2;
+  // (La piel acaba en su vuelta alrededor de la barra, que sale 0.95 más allá
+  // del extremo de la banda: el pasador y sus nudillos, detrás de ella.)
+  const vuelta = kind === "piel" ? 0.95 : 0;
+  const yR = STRAP_LEN.hebilla12 - L_BOTTOM + BRIDGE.rod + 0.2 + vuelta;
   const zR = cola.base(yR);
   const y0 = 1.6;
   const y1 = y0 + BRIDGE.panel[1];
@@ -346,6 +491,10 @@ export function deployantGeometries(kind: BandKind): Deployant {
   const over = (x: number, y: number) => under(y) + 1.85 + sag(y1 - yc, BRIDGE.along) - sag(y - yc, BRIDGE.along) - sag(x, BRIDGE.across);
 
   // — El panel central —————————————————————————————————————————————————————
+  // (Normales lisas hasta 50°: cada chaflán de 45° queda como un canto
+  // redondeado que coge la luz; con aristas vivas, de lado el oro rosa eran
+  // planos rosas sin reflejo: revisión de realismo.)
+  const LISO = THREE.MathUtils.degToRad(50);
   const b = 0.3;
   const px = [-pw, -pw + b, -5, -2.5, 0, 2.5, 5, pw - b, pw];
   const py = [y0, y0 + b, y0 + 1.3, y0 + 2.4, yc, y1 - 2.4, y1 - 1.3, y1 - b, y1];
@@ -361,7 +510,7 @@ export function deployantGeometries(kind: BandKind): Deployant {
       const edge = i === 0 || j === 0 || i === px.length - 1 || j === py.length - 1;
       return { x, y, top: over(x, y) - (edge ? b : 0), bot: under(y) + 0.55 * Math.max(0, 1 - u * u) };
     },
-  })[0];
+  }, LISO)[0];
 
   // — Un hombro con su brazo (el otro, en espejo) ———————————————————————————
   const yo1 = y1 - 0.75;
@@ -402,7 +551,7 @@ export function deployantGeometries(kind: BandKind): Deployant {
         if (yy === yShoulder && k <= 2) drop = Math.max(drop, 0.25);
         return { x: sx * x, y, top: topAt(x, y) - drop, bot: k <= 1 ? Math.min(under(y), topAt(x, y) - 0.25) : botAt(y) + (j === ay.length - 1 ? 0.4 : 0) };
       },
-    })[0];
+    }, LISO)[0];
 
   // — Pasador y pulsadores ——————————————————————————————————————————————————
   const [br, bl] = BRIDGE.button;
@@ -427,25 +576,25 @@ export function deployantGeometries(kind: BandKind): Deployant {
   // — La lengüeta: del pasador al agujero más cercano de la cola ————————————
   const yh = cola.yOf(holeNear(kind, cola, yR + 3));
   const zh = cola.top(yh) + 0.04;
-  const pin = rodX(
-    [
-      [zR - 0.4, 0],
-      [zR - 0.4, 0.85],
-      [zh - 0.3, 0.85],
-      [zh, 0.5],
-      [zh, 0],
-    ],
-    0,
-    0,
-    16,
-  );
+  // Redondo de verdad (32 lados) con cabeza en cúpula: con 16 lados y cono
+  // truncado parecía una piedra engastada. Nace en lo alto de la palanca (antes
+  // la atravesaba y le mellaba el canto).
+  const stud: [number, number][] = [
+    [zR + 0.62, 0],
+    [zR + 0.62, 0.85],
+  ];
+  for (let k = 0; k <= 6; k++) {
+    const a = (Math.PI / 2) * (k / 6);
+    stud.push([zh - 0.42 + 0.42 * Math.sin(a), Math.max(0, 0.85 * Math.cos(a))]);
+  }
+  const pin = rodX(stud, 0, 0, 32);
   // De x a z (media vuelta de la barra) y a su sitio.
   pin.rotateY(-Math.PI / 2);
   pin.translate(0, yh, 0);
   // Su palanca, del pasador a la lengüeta, por debajo de la cola.
   const lever = gridSolid({
     xs: [-1.6, -1.4, 1.4, 1.6],
-    ys: [Math.min(yR, yh) - 0.6, Math.max(yR, yh) + 0.6],
+    ys: [Math.min(yR, yh) - 0.6, Math.max(yR, yh) + 0.95],
     at: (x, y, i) => ({ x, y, top: zR + 0.7 - (i === 0 || i === 3 ? 0.2 : 0), bot: zR - 0.5 }),
   })[0];
   const bridge = joinSolids([panel, arm(1), arm(-1), rod, pin, lever]);
@@ -453,7 +602,10 @@ export function deployantGeometries(kind: BandKind): Deployant {
   // — Las hojas: por dentro de la muñeca, la de la ranura entre las dos de
   //   fuera (foto 10: encajan una en otra al plegarse) ————————————————————————
   const vTop = -strapThick(kind, L_BOTTOM) / 2 - 0.08;
-  const A = L_BOTTOM - 12;
+  // Piel: las hojas nacen bajo la nariz de la vuelta de la correa, pegadas a
+  // ella (antes entraban en un taco con muesca; debajo del forro va ahora la
+  // solapa del pliegue).
+  const A = kind === "piel" ? STRAP_LEN.hebilla12 - BAR_BACK + 1.55 : L_BOTTOM - 12;
   const B = L_BOTTOM + 14;
   const blades = bladeGeometry([
     { s0: A, s1: B - 1.6, u0: 4.3, u1: 7.25, v0: vTop - 1.2, v1: vTop },
@@ -493,15 +645,17 @@ export function mirrored(m: THREE.Matrix4): THREE.Matrix4 {
 // El plegable del brazalete
 // ===========================================================================
 /** Debajo de la barra lisa: dos medias lunas pulidas (pulsadores) que asoman
- *  por los flancos, con su taco, en el marco de la barra. */
+ *  por los flancos, con su taco, en el marco de la barra. Pulsadores de
+ *  verdad: cuerda de 6 y 1.6 de saliente, abombados 0.35 por las dos caras y
+ *  con el canto redondeado (antes, discos planos de 8 mm, como monedas
+ *  pegadas: revisión de realismo). */
 export function foldoverPushers(): THREE.BufferGeometry {
   const w = braceletWidth(L_BOTTOM) / 2;
-  const R = 3.8;
+  const R = 3.0;
   const parts: THREE.BufferGeometry[] = [];
   for (const sx of [1, -1] as const) {
-    // La media luna: cuerda de 7.6 y 2.1 de saliente, 1.25 de grueso.
     const N = 22;
-    const bulge = 2.1;
+    const bulge = 1.6;
     const xOut = (t: number) => {
       // Arco de círculo por (±R, 0) y (0, bulge).
       const rad = (R * R + bulge * bulge) / (2 * bulge);
@@ -510,26 +664,48 @@ export function foldoverPushers(): THREE.BufferGeometry {
     const ys = Array.from({ length: N + 1 }, (_, k) => -R + (2 * R * k) / N);
     const zt = -1.4;
     const zb = -2.7;
-    const bev = 0.3;
-    const xs = [0, 1, 2, 3];
+    const dome = 0.35;
+    // Columnas: dentro del flanco (0, 1), la cara abombada (2…5) y el canto
+    // redondeado (6, 7).
+    const F = [0.25, 0.5, 0.75, 1];
+    const xs = [0, 1, 2, 3, 4, 5, 6, 7];
     parts.push(
-      gridSolid({
-        xs: sx > 0 ? xs : xs.map((x) => -x).reverse(),
-        ys,
-        at: (x0, y, i) => {
-          const k = sx > 0 ? i : 3 - i;
-          const out = w - 0.55 + xOut(y) + 0.55 * ease(R, R - 0.6, Math.abs(y));
-          const x = k === 0 ? w - 1.6 : k === 1 ? w - 0.9 : k === 2 ? Math.max(w - 0.85, out - bev) : Math.max(w - 0.8, out);
-          const edge = k === 3;
-          return { x: sx * x, y, top: zt - (edge ? bev : 0), bot: zb + (edge ? bev : 0) };
+      gridSolid(
+        {
+          xs: sx > 0 ? xs : xs.map((x) => -x).reverse(),
+          ys,
+          at: (_x0, y, i) => {
+            const k = sx > 0 ? i : 7 - i;
+            const out = w - 0.55 + xOut(y) + 0.55 * ease(R, R - 0.6, Math.abs(y));
+            const a = w - 0.9;
+            const b = Math.max(w - 0.85, out - 0.3);
+            const e = (1 - (y / R) ** 2) ** 0.5;
+            let x: number;
+            let d = 0;
+            let rim = 0;
+            if (k === 0) x = w - 1.6;
+            else if (k <= 5) {
+              const f = k === 1 ? 0 : F[k - 2];
+              x = mix(a, b, f);
+              d = dome * Math.sin(Math.PI * (0.5 + 0.5 * f)) * e;
+            } else if (k === 6) {
+              x = Math.max(w - 0.82, out - 0.1);
+              rim = 0.12;
+            } else {
+              x = Math.max(w - 0.8, out);
+              rim = 0.3;
+            }
+            return { x: sx * x, y, top: zt + d - rim, bot: zb - d + rim };
+          },
         },
-      })[0],
+        THREE.MathUtils.degToRad(40),
+      )[0],
     );
     // El taco que la lleva, por dentro del flanco.
     parts.push(
       gridSolid({
         xs: [sx > 0 ? 5.75 : -(w - 0.9), sx > 0 ? w - 0.9 : -5.75],
-        ys: [-3.4, -3.2, 3.2, 3.4],
+        ys: [-2.6, -2.4, 2.4, 2.6],
         at: (x, y, _i, j) => ({ x, y, top: -1.3, bot: -2.6 + (j === 0 || j === 3 ? 0.2 : 0) }),
       })[0],
     );
